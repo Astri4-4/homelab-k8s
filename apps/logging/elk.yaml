@@ -1,0 +1,202 @@
+# Stack ELK gérée par l'opérateur ECK (app eck-operator).
+# Login Kibana : user "elastic", mot de passe :
+#   kubectl -n logging get secret logs-es-elastic-user -o jsonpath='{.data.elastic}' | base64 -d
+apiVersion: elasticsearch.k8s.elastic.co/v1
+kind: Elasticsearch
+metadata:
+  name: logs
+  namespace: logging
+spec:
+  version: 9.5.8
+  nodeSets:
+    - name: default
+      count: 1
+      config:
+        # évite vm.max_map_count=262144, non modifiable depuis un pod sous Talos
+        node.store.allow_mmap: false
+      podTemplate:
+        spec:
+          nodeSelector: { kubernetes.io/hostname: talosmaster }
+          containers:
+            - name: elasticsearch
+              resources:
+                requests: { cpu: 500m, memory: 4Gi }
+                limits: { memory: 4Gi }
+      volumeClaimTemplates:
+        - metadata:
+            name: elasticsearch-data
+          spec:
+            accessModes: [ReadWriteOnce]
+            storageClassName: longhorn
+            resources:
+              requests: { storage: 50Gi }
+---
+apiVersion: kibana.k8s.elastic.co/v1
+kind: Kibana
+metadata:
+  name: kibana
+  namespace: logging
+spec:
+  version: 9.5.8
+  count: 1
+  elasticsearchRef: { name: logs }
+  config:
+    server.publicBaseUrl: http://kibana.home.sachaguerin.fr
+  http:
+    tls:
+      selfSignedCertificate: { disabled: true }   # TLS terminé par Traefik comme les autres apps
+  podTemplate:
+    spec:
+      nodeSelector: { kubernetes.io/hostname: talosmaster }
+      containers:
+        - name: kibana
+          resources:
+            requests: { cpu: 200m, memory: 1Gi }
+            limits: { memory: 1Gi }
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: kibana
+  namespace: logging
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: kibana.home.sachaguerin.fr
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: kibana-kb-http
+                port:
+                  number: 5601
+---
+# Rétention : rollover quotidien, suppression après 7 jours
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: filebeat-ilm
+  namespace: logging
+data:
+  policy.json: |
+    {"policy": {"phases": {
+      "hot": {"actions": {"rollover": {"max_age": "1d", "max_primary_shard_size": "10gb"}}},
+      "delete": {"min_age": "7d", "actions": {"delete": {}}}
+    }}}
+---
+apiVersion: beat.k8s.elastic.co/v1beta1
+kind: Beat
+metadata:
+  name: filebeat
+  namespace: logging
+spec:
+  type: filebeat
+  version: 9.5.8
+  elasticsearchRef: { name: logs }
+  kibanaRef: { name: kibana }   # charge la data view filebeat-* et les dashboards
+  config:
+    filebeat.autodiscover:
+      providers:
+        - type: kubernetes
+          node: ${NODE_NAME}
+          hints.enabled: true
+          hints.default_config:
+            type: filestream
+            id: kubernetes-container-logs-${data.kubernetes.pod.name}-${data.kubernetes.container.id}
+            paths:
+              - /var/log/containers/*-${data.kubernetes.container.id}.log
+            parsers:
+              - container: ~
+            prospector.scanner.symlinks: true
+    filebeat.inputs:
+      # Logs des services Talos (machined, kubelet, etcd, containerd...) : talos/patches/logging.yaml
+      - type: tcp
+        id: talos-services
+        host: 127.0.0.1:12345
+        tags: [talos, talos-service]
+        processors: &talos_json
+          - decode_json_fields: { fields: [message], target: talos }
+          - drop_fields: { fields: [message], ignore_missing: true }
+          - rename:
+              fields: [{ from: talos.msg, to: message }]
+              ignore_missing: true
+      # Logs noyau (erreurs disque, OOM, Xid GPU...)
+      - type: tcp
+        id: talos-kernel
+        host: 127.0.0.1:12346
+        tags: [talos, talos-kernel]
+        processors: *talos_json
+    processors:
+      - add_host_metadata: {}
+    setup.ilm.policy_file: /usr/share/filebeat/ilm/policy.json
+    setup.ilm.overwrite: true
+    setup.template.settings:
+      index.number_of_replicas: 0   # un seul nœud Elasticsearch
+    setup.dashboards.enabled: true
+  daemonSet:
+    podTemplate:
+      spec:
+        serviceAccountName: filebeat
+        automountServiceAccountToken: true
+        hostNetwork: true   # Talos envoie ses logs sur 127.0.0.1 du nœud
+        dnsPolicy: ClusterFirstWithHostNet
+        tolerations:
+          - operator: Exists
+        securityContext:
+          runAsUser: 0
+        containers:
+          - name: filebeat
+            env:
+              - name: NODE_NAME
+                valueFrom:
+                  fieldRef: { fieldPath: spec.nodeName }
+            resources:
+              requests: { cpu: 50m, memory: 128Mi }
+              limits: { memory: 512Mi }
+            volumeMounts:
+              - { name: varlogcontainers, mountPath: /var/log/containers, readOnly: true }
+              - { name: varlogpods, mountPath: /var/log/pods, readOnly: true }
+              - { name: ilm, mountPath: /usr/share/filebeat/ilm, readOnly: true }
+        volumes:
+          - name: varlogcontainers
+            hostPath: { path: /var/log/containers }
+          - name: varlogpods
+            hostPath: { path: /var/log/pods }
+          - name: ilm
+            configMap: { name: filebeat-ilm }
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: filebeat
+  namespace: logging
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: filebeat
+rules:
+  - apiGroups: [""]
+    resources: [namespaces, pods, nodes]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [replicasets]
+    verbs: [get, list, watch]
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: filebeat
+subjects:
+  - kind: ServiceAccount
+    name: filebeat
+    namespace: logging
+roleRef:
+  kind: ClusterRole
+  name: filebeat
+  apiGroup: rbac.authorization.k8s.io

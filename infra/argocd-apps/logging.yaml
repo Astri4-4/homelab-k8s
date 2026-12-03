@@ -1,0 +1,26 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: logging
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/Astri4-4/homelab-k8s.git
+    targetRevision: master
+    path: apps/logging
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: logging
+  syncPolicy:
+    automated: { prune: true, selfHeal: true }
+    # les CRDs viennent de l'app eck-operator : on réessaie tant qu'elles n'existent pas
+    retry:
+      limit: 10
+      backoff: { duration: 30s, factor: 2, maxDuration: 10m }
+    managedNamespaceMetadata:
+      labels:
+        pod-security.kubernetes.io/enforce: privileged   # Filebeat : hostPath + hostNetwork
+    syncOptions:
+      - CreateNamespace=true
+      - SkipDryRunOnMissingResource=true

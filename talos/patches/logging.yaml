@@ -1,0 +1,13 @@
+# Envoie les logs des services Talos et du noyau vers Filebeat (DaemonSet hostNetwork, apps/logging).
+# Appliqué sans reboot :
+#   talosctl -n <ip> patch mc --patch @talos/patches/logging.yaml
+machine:
+  logging:
+    destinations:
+      - endpoint: tcp://127.0.0.1:12345/
+        format: json_lines
+---
+apiVersion: v1alpha1
+kind: KmsgLogConfig
+name: filebeat-kernel
+url: tcp://127.0.0.1:12346/
