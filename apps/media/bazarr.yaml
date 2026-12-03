@@ -37,6 +37,8 @@ spec:
       labels:
         app: bazarr
     spec:
+      nodeSelector:
+        kubernetes.io/hostname: talosnode1
       containers:
         - name: bazarr
           image: lscr.io/linuxserver/bazarr:latest

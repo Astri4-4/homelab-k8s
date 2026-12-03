@@ -27,6 +27,8 @@ spec:
       labels:
         app: navidrome
     spec:
+      nodeSelector:
+        kubernetes.io/hostname: talosnode1
       securityContext:
         runAsUser: 1000
         runAsGroup: 1000

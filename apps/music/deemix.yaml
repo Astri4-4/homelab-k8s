@@ -28,6 +28,8 @@ spec:
       labels:
         app: deemix
     spec:
+      nodeSelector:
+        kubernetes.io/hostname: talosnode1
       containers:
         - name: deemix
           image: ghcr.io/bambanah/deemix:latest

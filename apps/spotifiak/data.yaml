@@ -31,6 +31,8 @@ spec:
     metadata:
       labels: { app: spotifiak-postgres }
     spec:
+      nodeSelector:
+        kubernetes.io/hostname: talosnode1
       automountServiceAccountToken: false
       securityContext:
         # uid de l'utilisateur postgres dans l'image officielle (Debian)

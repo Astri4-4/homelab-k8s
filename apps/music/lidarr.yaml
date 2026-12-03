@@ -27,6 +27,8 @@ spec:
       labels:
         app: lidarr
     spec:
+      nodeSelector:
+        kubernetes.io/hostname: talosnode1
       containers:
         - name: lidarr
           image: ghcr.io/hotio/lidarr:pr-plugins

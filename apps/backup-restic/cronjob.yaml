@@ -18,6 +18,8 @@ spec:
       backoffLimit: 1
       template:
         spec:
+          nodeSelector:
+            kubernetes.io/hostname: talosnode1
           restartPolicy: Never
           containers:
             - name: restic

@@ -53,6 +53,8 @@ spec:
     metadata:
       labels: { app: spotifiak-api }
     spec:
+      nodeSelector:
+        kubernetes.io/hostname: talosnode1
       automountServiceAccountToken: false
       imagePullSecrets:
         - name: ghcr
@@ -132,6 +134,8 @@ spec:
     metadata:
       labels: { app: spotifiak-web }
     spec:
+      nodeSelector:
+        kubernetes.io/hostname: talosnode1
       automountServiceAccountToken: false
       imagePullSecrets:
         - name: ghcr

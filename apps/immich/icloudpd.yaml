@@ -10,6 +10,8 @@ spec:
   template:
     metadata: { labels: { app: icloudpd } }
     spec:
+      nodeSelector:
+        kubernetes.io/hostname: talosnode1
       containers:
         - name: icloudpd
           image: icloudpd/icloudpd:latest
