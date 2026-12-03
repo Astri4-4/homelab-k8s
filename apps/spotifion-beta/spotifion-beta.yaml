@@ -33,6 +33,8 @@ spec:
       labels:
         app: spotifion-beta
     spec:
+      nodeSelector:
+        kubernetes.io/hostname: talos-wvd-ehu
       automountServiceAccountToken: false
       imagePullSecrets:
         # Copié depuis spotifion (une fois) :
