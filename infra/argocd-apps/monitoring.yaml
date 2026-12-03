@@ -24,6 +24,7 @@ spec:
             nodeSelector: { kubernetes.io/hostname: talosmaster }
             # ses jobs hook PostSync bloquent la sync ArgoCD (attente de santé des Ingress, jamais "Healthy" ici)
             admissionWebhooks: { enabled: false }
+            tls: { enabled: false }   # requis quand les webhooks sont désactivés
           kube-state-metrics:
             nodeSelector: { kubernetes.io/hostname: talosmaster }
           alertmanager:
