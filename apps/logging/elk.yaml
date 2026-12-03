@@ -7,7 +7,7 @@ metadata:
   name: logs
   namespace: logging
 spec:
-  version: 9.5.8
+  version: 9.5.7
   nodeSets:
     - name: default
       count: 1
@@ -37,7 +37,7 @@ metadata:
   name: kibana
   namespace: logging
 spec:
-  version: 9.5.8
+  version: 9.5.7
   count: 1
   elasticsearchRef: { name: logs }
   config:
@@ -93,7 +93,7 @@ metadata:
   namespace: logging
 spec:
   type: filebeat
-  version: 9.5.8
+  version: 9.5.7
   elasticsearchRef: { name: logs }
   kibanaRef: { name: kibana }   # charge la data view filebeat-* et les dashboards
   config:
