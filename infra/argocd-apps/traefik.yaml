@@ -15,6 +15,9 @@ spec:
           kind: Deployment
           replicas: 1
         hostNetwork: true
+        # publie l'IP du nœud dans status.loadBalancer des Ingress, sinon ArgoCD les voit "Progressing" à vie
+        additionalArguments:
+          - --providers.kubernetesingress.ingressendpoint.ip=192.168.10.120
         nodeSelector:
           kubernetes.io/hostname: talosnode1
         updateStrategy:
