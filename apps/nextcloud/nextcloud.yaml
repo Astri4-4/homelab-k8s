@@ -35,6 +35,8 @@ spec:
       labels:
         app: mariadb
     spec:
+      nodeSelector:
+        kubernetes.io/hostname: talos-wvd-ehu
       containers:
         - name: mariadb
           image: mariadb:11
@@ -87,6 +89,8 @@ spec:
       labels:
         app: redis
     spec:
+      nodeSelector:
+        kubernetes.io/hostname: talos-wvd-ehu
       containers:
         - name: redis
           image: redis:7-alpine
@@ -132,6 +136,8 @@ spec:
       labels:
         app: nextcloud
     spec:
+      nodeSelector:
+        kubernetes.io/hostname: talos-wvd-ehu
       containers:
         - name: nextcloud
           image: nextcloud:30-apache
@@ -186,6 +192,8 @@ spec:
     spec:
       template:
         spec:
+          nodeSelector:
+            kubernetes.io/hostname: talos-wvd-ehu
           containers:
             - name: nextcloud-cron
               image: nextcloud:30-apache
