@@ -22,6 +22,8 @@ spec:
           # Tour de contrôle : tout le stack sur talosmaster (64 Go, peu chargé)
           prometheusOperator:
             nodeSelector: { kubernetes.io/hostname: talosmaster }
+            # ses jobs hook PostSync bloquent la sync ArgoCD (attente de santé des Ingress, jamais "Healthy" ici)
+            admissionWebhooks: { enabled: false }
           kube-state-metrics:
             nodeSelector: { kubernetes.io/hostname: talosmaster }
           alertmanager:
