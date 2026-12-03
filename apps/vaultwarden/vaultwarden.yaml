@@ -23,6 +23,8 @@ metadata:
   namespace: vaultwarden
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: vaultwarden
@@ -31,6 +33,8 @@ spec:
       labels:
         app: vaultwarden
     spec:
+      nodeSelector:
+        kubernetes.io/hostname: talos-wvd-ehu
       containers:
         - name: vaultwarden
           image: vaultwarden/server:latest
