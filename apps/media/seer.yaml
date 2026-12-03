@@ -17,7 +17,7 @@ spec:
   template:
     metadata: { labels: { app: seerr } }
     spec:
-      nodeSelector: { kubernetes.io/hostname: talosnode1 }
+      nodeSelector: { kubernetes.io/hostname: talos-wvd-ehu }
       securityContext:
         runAsUser: 1000
         runAsGroup: 1000
