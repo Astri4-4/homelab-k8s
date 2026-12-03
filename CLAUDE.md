@@ -1,0 +1,46 @@
+# homelab-k8s
+
+GitOps repo for the Talos homelab. ArgoCD (`root` app) syncs `infra/argocd-apps/` from `master`:
+anything pushed to master gets deployed. Comments in manifests are in French.
+
+## Cluster
+- `talosmaster` 192.168.10.121: control plane, 16 CPU / 64 GB, GTX 1050 (GPU not labeled/used). talosctl endpoint.
+- `talosnode1` 192.168.10.120: worker, 12 CPU / 32 GB, RTX 4060 (time-sliced x4). Traefik runs here (hostNetwork). NAS workloads are pinned here.
+- `talos-wvd-ehu` 54.38.69.139: OVH remote worker. Longhorn has a disk there too, so 3-replica volumes replicate over the WAN.
+- Storage: Longhorn (`longhorn` SC, 3 replicas). Ingress: Traefik, hosts `*.home.sachaguerin.fr`.
+- Talos node patches: `talos/patches/`, applied with `talosctl -n <ip> [-e 192.168.10.121] patch mc --patch @file`.
+
+## Conventions
+- Helm charts: an Argo Application with `valuesObject` in `infra/argocd-apps/<name>.yaml`.
+  Raw manifests: `apps/<name>/` plus an Application pointing at it.
+- Namespaces that need hostPath/hostNetwork get `pod-security.kubernetes.io/enforce: privileged` through `managedNamespaceMetadata`.
+- ArgoCD gotcha: Ingresses never report Healthy (Traefik has a ClusterIP service and doesn't publish an address).
+  Plain syncs still finish. But a sync with hooks (PostSync jobs) or a failed resource sits in "waiting for healthy state of Ingress" forever.
+  Unstick it: `kubectl -n argocd patch application <app> --type merge -p '{"status":{"operationState":{"phase":"Terminating"}}}'`.
+
+## Control tower (observability), added 2026-12-03
+- **Metrics**, `monitoring` app: kube-prometheus-stack 94.4.1, pinned on talosmaster. Admission webhooks and operator TLS are disabled
+  (their hooks stalled the Argo sync). Extra pieces in `apps/monitoring/`: Grafana/Prometheus/Alertmanager ingresses, Longhorn ServiceMonitor,
+  `nvidia-gpu-exporter` DaemonSet (NVML, runtimeClass nvidia, requests no GPU slice) + PodMonitor.
+  Grafana dashboards in the "Homelab" folder: node-exporter-full (hardware), k8s global/nodes/pods, Longhorn, Traefik, NVIDIA GPU.
+  Grafana admin comes from the `grafana-admin` secret (created by hand, not in git).
+- **Logs (ELK)**: `eck-operator` app (ECK 3.5.0, ns elastic-system) + `logging` app (`apps/logging/elk.yaml`):
+  Elasticsearch `logs` (single node, 50Gi, talosmaster), Kibana (kibana.home.sachaguerin.fr), Filebeat Beat DaemonSet on every node.
+  No Logstash: Filebeat writes straight to ES. ILM `filebeat`: daily rollover, deleted after 7 days.
+  Kibana login: user `elastic`, password from
+  `kubectl -n logging get secret logs-es-elastic-user -o jsonpath='{.data.elastic}' | base64 -d`.
+- Elastic version is 9.5.7. 9.5.8 appears in artifacts-api but has no published image. ECK refuses downgrades,
+  so a wrong version bump means deleting the Elasticsearch/Kibana/Beat CRs (ES data is lost).
+- **Talos logs**: `talos/patches/logging.yaml` sends service logs to tcp 127.0.0.1:12345 and kernel logs to :12346.
+  Filebeat (hostNetwork) receives them, tagged `talos`; fields are under `talos.*`. Applied to .121 and .120, not to the OVH node.
+
+## Open items (as of 2026-12-03)
+- Filebeat collection is incomplete: the only container logs carrying k8s metadata come from talosmaster/`elastic-system`,
+  and `agent.name` reads "Talos Master" on every doc. Still to check: the other two Filebeat pods (harvesters, hostname) and the
+  autodiscover `hints.default_config` (errors: "filestream input with ID ... already exists").
+- Not yet confirmed: the `monitoring` app syncing cleanly after commit 98a0363 (operator TLS off), and a Prometheus target health check.
+- Commit 2ea673f added `--providers.kubernetesingress.ingressendpoint.ip=192.168.10.120` to Traefik. It has **no effect**
+  while the chart's `publishedService` is enabled. Pending decision: revert it, or also set
+  `providers.kubernetesIngress.publishedService.enabled: false` (this would make every Ingress Healthy in Argo).
+- ES on 3-replica Longhorn includes the OVH disk (synchronous replication over the WAN). Consider a 1-replica StorageClass for ES.
+- Not done: SMART disk metrics, alert routing (Alertmanager has no receivers).
