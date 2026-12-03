@@ -68,9 +68,10 @@ spec:
     metadata:
       labels: { app: jellyfin }
     spec:
-      runtimeClassName: nvidia
+      # GPU (kalinka GTX 1050, nonfree driver) : décommenter une fois configuré
+      # runtimeClassName: nvidia
       nodeSelector:
-        kubernetes.io/hostname: talosnode1   # sergay (RTX 4060, time-slicing x4)
+        kubernetes.io/hostname: talosmaster   # kalinka (64 Go RAM)
       securityContext:
         runAsUser: 1000
         runAsGroup: 1000
@@ -84,17 +85,18 @@ spec:
           env:
             - name: JELLYFIN_PublishedServerUrl
               value: "https://jellyfin.home.sachaguerin.fr"
-            - name: NVIDIA_VISIBLE_DEVICES
-              value: all
-            - name: NVIDIA_DRIVER_CAPABILITIES
-              value: "compute,video,utility"
+            # GPU : décommenter une fois configuré
+            # - name: NVIDIA_VISIBLE_DEVICES
+            #   value: all
+            # - name: NVIDIA_DRIVER_CAPABILITIES
+            #   value: "compute,video,utility"
           resources:
             requests:
-              cpu: 500m
+              cpu: "1"
               memory: 1Gi
             limits:
               memory: 8Gi
-              nvidia.com/gpu: 1
+              # nvidia.com/gpu: 1   # GPU : décommenter une fois configuré
           volumeMounts:
             - name: config
               mountPath: /config
