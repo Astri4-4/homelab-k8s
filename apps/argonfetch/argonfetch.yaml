@@ -32,6 +32,8 @@ spec:
       labels:
         app: argonfetch
     spec:
+      nodeSelector:
+        kubernetes.io/hostname: talos-wvd-ehu
       securityContext:
           fsGroup: 1654
           fsGroupChangePolicy: OnRootMismatch
