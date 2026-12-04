@@ -1,0 +1,44 @@
+{
+  "name": "Tower Control",
+  "identifier": "fr.sachaguerin.towercontrol.source",
+  "subtitle": "Homelab control tower",
+  "description": "Control tower for the Talos homelab: node hardware, pod metrics, alerts and live logs (Prometheus + Elasticsearch). Needs the home network or the VPN.",
+  "iconURL": "https://raw.githubusercontent.com/Astri4-4/homelab-k8s/master/ios/icon.png",
+  "website": "https://github.com/Astri4-4/homelab-k8s",
+  "tintColor": "#338ced",
+  "apps": [
+    {
+      "name": "Tower Control",
+      "bundleIdentifier": "fr.sachaguerin.towercontrol",
+      "developerName": "homelab",
+      "subtitle": "Homelab metrics & logs",
+      "localizedDescription": "Control tower for the Talos homelab: node hardware, pod metrics, alerts and live logs (Prometheus + Elasticsearch). Needs the home network or the VPN.",
+      "iconURL": "https://raw.githubusercontent.com/Astri4-4/homelab-k8s/master/ios/icon.png",
+      "tintColor": "#338ced",
+      "category": "utilities",
+      "versions": [
+        {
+          "version": "1.0.1",
+          "buildVersion": "1",
+          "date": "2026-12-04T05:26:49Z",
+          "localizedDescription": "Build 1",
+          "downloadURL": "https://github.com/Astri4-4/homelab-k8s/releases/download/tower-ios-v1.0.1/TowerControl.ipa",
+          "size": 979362,
+          "minOSVersion": "16.0"
+        }
+      ],
+      "version": "1.0.1",
+      "versionDate": "2026-12-04T05:26:49Z",
+      "versionDescription": "Build 1",
+      "downloadURL": "https://github.com/Astri4-4/homelab-k8s/releases/download/tower-ios-v1.0.1/TowerControl.ipa",
+      "size": 979362,
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSLocalNetworkUsageDescription": "Reach the homelab on the local network."
+        }
+      }
+    }
+  ],
+  "news": []
+}
