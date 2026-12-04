@@ -8,6 +8,10 @@ metadata:
   namespace: logging
 spec:
   version: 9.5.7
+  auth:
+    # user lecture seule de Tower Control (apps/tower)
+    roles: [{ secretName: tower-roles }]
+    fileRealm: [{ secretName: tower-es-user }]
   nodeSets:
     - name: default
       count: 1
@@ -30,6 +34,18 @@ spec:
             storageClassName: longhorn
             resources:
               requests: { storage: 50Gi }
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: tower-roles
+  namespace: logging
+stringData:
+  roles.yml: |
+    tower_reader:
+      indices:
+        - names: ["filebeat-*"]
+          privileges: ["read", "view_index_metadata"]
 ---
 apiVersion: kibana.k8s.elastic.co/v1
 kind: Kibana
@@ -130,6 +146,9 @@ spec:
         processors: *talos_json
     processors:
       - add_host_metadata: {}
+      - add_fields:   # nom du nœud k8s aussi pour les logs Talos (filtre "node" de Tower Control)
+          target: tower
+          fields: { node: "${NODE_NAME}" }
     setup.ilm.policy_file: /usr/share/filebeat/ilm/policy.json
     setup.ilm.overwrite: true
     setup.template.settings:

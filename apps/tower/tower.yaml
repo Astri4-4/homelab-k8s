@@ -1,0 +1,85 @@
+# Tower Control : page unique qui agrège métriques (Prometheus) et logs (Elasticsearch).
+# Vit dans le namespace logging pour monter le CA d'Elasticsearch (secret ECK).
+# Identifiants UI : user "admin", mot de passe :
+#   kubectl -n logging get secret tower-auth -o jsonpath='{.data.ui-password}' | base64 -d
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tower
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: tower }
+  template:
+    metadata:
+      labels: { app: tower }
+    spec:
+      nodeSelector: { kubernetes.io/hostname: talosmaster }
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: nginx
+          image: nginxinc/nginx-unprivileged:1.31-alpine
+          ports:
+            - { name: http, containerPort: 8080 }
+          env:
+            - name: ES_BASIC
+              valueFrom:
+                secretKeyRef: { name: tower-auth, key: es-basic }
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: web, mountPath: /usr/share/nginx/html, readOnly: true }
+            - { name: nginx, mountPath: /etc/nginx/templates, readOnly: true }
+            - { name: auth, mountPath: /etc/tower/auth, readOnly: true }
+            - { name: es-ca, mountPath: /etc/tower/es-ca, readOnly: true }
+      volumes:
+        - name: web
+          configMap: { name: tower-web }
+        - name: nginx
+          configMap: { name: tower-nginx }
+        - name: auth
+          secret:
+            secretName: tower-auth
+            items: [{ key: htpasswd, path: htpasswd }]
+        - name: es-ca
+          secret:
+            secretName: logs-es-http-certs-public
+            items: [{ key: ca.crt, path: ca.crt }]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tower
+spec:
+  selector: { app: tower }
+  ports:
+    - { name: http, port: 80, targetPort: http }
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: tower
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: tower.home.sachaguerin.fr
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: tower
+                port:
+                  number: 80

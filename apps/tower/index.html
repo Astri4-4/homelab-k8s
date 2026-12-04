@@ -1,0 +1,627 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tower Control</title>
+<style>
+  /* Dark-only by design (wall display). Series slots 1-3 validated all-pairs on #191919. */
+  :root {
+    color-scheme: dark;
+    --bg: #111111; --surface-1: #191919; --surface-2: #222222; --border: #2e2e2e; --grid: #2a2a2a;
+    --text-primary: #efefef; --text-secondary: #9c9c9c; --text-muted: #6f6f6f;
+    --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --neutral: #5c5c5c;
+    --good: #0aac23; --warning: #fbb315; --serious: #f18a59; --critical: #dc3c3d;
+    --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text-primary); font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  a { color: var(--series-1); text-decoration: none; } a:hover { text-decoration: underline; }
+  button, select, input { font: inherit; color: var(--text-primary); background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; padding: 5px 9px; }
+  button { cursor: pointer; } button[aria-pressed="true"] { border-color: var(--series-1); background: #1b2b40; }
+  :focus-visible { outline: 2px solid var(--series-1); outline-offset: 1px; }
+
+  header { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 14px 22px; padding: 12px 22px; background: rgba(17,17,17,.94); backdrop-filter: blur(6px); border-bottom: 1px solid var(--border); }
+  header h1 { margin: 0; font-size: 17px; letter-spacing: .02em; }
+  header h1 span { color: var(--text-secondary); font-weight: 400; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip { display: flex; align-items: baseline; gap: 6px; padding: 4px 10px; border-radius: 999px; background: var(--surface-1); border: 1px solid var(--border); white-space: nowrap; }
+  .chip b { font-size: 15px; font-variant-numeric: tabular-nums; }
+  .chip small { color: var(--text-secondary); }
+  .spacer { flex: 1; }
+  .links { display: flex; gap: 12px; flex-wrap: wrap; }
+  .meta { color: var(--text-muted); font-size: 12px; }
+
+  main { padding: 18px 22px 40px; display: grid; gap: 18px; max-width: 1700px; margin: 0 auto; }
+  section > h2 { margin: 0 0 10px; font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--text-secondary); font-weight: 600; display: flex; align-items: center; gap: 10px; }
+  .panel { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
+  .grid-nodes { display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 14px; }
+  .grid-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 14px; }
+  .grid-2 { display: grid; grid-template-columns: minmax(0, 3fr) minmax(300px, 1.2fr); gap: 14px; }
+  @media (max-width: 1100px) { .grid-2 { grid-template-columns: 1fr; } }
+
+  /* node cards */
+  .node-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+  .swatch { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+  .node-head h3 { margin: 0; font-size: 15px; }
+  .node-head .sub { color: var(--text-secondary); font-size: 12px; margin-left: auto; text-align: right; }
+  .status { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; }
+  .status i { font-style: normal; font-weight: 700; }
+  .s-good { color: var(--good); } .s-warning { color: var(--warning); } .s-serious { color: var(--serious); } .s-critical { color: var(--critical); }
+  .meters { display: grid; gap: 7px; }
+  .meter { display: grid; grid-template-columns: 74px 1fr 92px; align-items: center; gap: 10px; }
+  .meter label { color: var(--text-secondary); }
+  .meter .track { height: 8px; background: var(--surface-2); border-radius: 4px; overflow: hidden; }
+  .meter .fill { height: 100%; border-radius: 4px; background: var(--neutral); transition: width .4s; }
+  .meter .val { text-align: right; font-variant-numeric: tabular-nums; }
+  .facts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
+  .fact small { display: block; color: var(--text-secondary); font-size: 11px; }
+  .fact b { font-variant-numeric: tabular-nums; font-weight: 600; }
+  .gpu { margin-top: 12px; padding: 10px; background: var(--surface-2); border-radius: 8px; }
+  .gpu h4 { margin: 0 0 8px; font-size: 12px; color: var(--text-secondary); font-weight: 600; }
+
+  /* charts */
+  .chart-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 6px; }
+  .chart-head h3 { margin: 0; font-size: 13px; font-weight: 600; }
+  .chart-head .unit { color: var(--text-secondary); font-size: 12px; }
+  .chart-head button { margin-left: auto; padding: 2px 8px; font-size: 11px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 12px; color: var(--text-secondary); font-size: 12px; margin-bottom: 4px; }
+  .legend span { display: inline-flex; align-items: center; gap: 5px; }
+  .chart { position: relative; }
+  .chart svg { display: block; width: 100%; overflow: visible; }
+  .chart text { fill: var(--text-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .tip { position: absolute; pointer-events: none; z-index: 4; background: #0b0b0b; border: 1px solid var(--border); border-radius: 6px; padding: 7px 9px; font-size: 12px; white-space: nowrap; box-shadow: 0 6px 20px rgba(0,0,0,.5); display: none; }
+  .tip .row { display: flex; align-items: center; gap: 6px; } .tip .row b { margin-left: auto; padding-left: 14px; font-variant-numeric: tabular-nums; }
+  .tip .t { color: var(--text-secondary); margin-bottom: 3px; }
+
+  /* tables */
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  th { color: var(--text-secondary); font-weight: 600; font-size: 12px; position: sticky; top: 0; background: var(--surface-1); }
+  th.sortable { cursor: pointer; user-select: none; } th.sorted::after { content: " ▼"; font-size: 9px; }
+  td.num, th.num { text-align: right; }
+  td.trunc { max-width: 280px; overflow: hidden; text-overflow: ellipsis; }
+  tbody tr:hover { background: var(--surface-2); }
+  tbody tr.click { cursor: pointer; }
+  .scroll { max-height: 430px; overflow: auto; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+  .toolbar input[type=search] { min-width: 220px; flex: 1; max-width: 420px; }
+  .tag { display: inline-block; padding: 0 6px; border-radius: 4px; background: var(--surface-2); color: var(--text-secondary); font-size: 11px; }
+  .empty { color: var(--text-muted); padding: 14px 4px; }
+
+  /* alerts */
+  .alert { padding: 8px 10px; border-left: 3px solid var(--neutral); background: var(--surface-2); border-radius: 0 6px 6px 0; margin-bottom: 8px; }
+  .alert.critical { border-color: var(--critical); } .alert.warning { border-color: var(--warning); }
+  .alert .name { font-weight: 600; } .alert p { margin: 2px 0 0; color: var(--text-secondary); font-size: 12px; white-space: normal; }
+
+  /* logs */
+  .logs { font-family: var(--mono); font-size: 12px; max-height: 560px; overflow: auto; background: #0d0d0d; border: 1px solid var(--border); border-radius: 8px; }
+  .log { display: grid; grid-template-columns: 92px 120px 230px 1fr; gap: 10px; padding: 3px 10px; border-bottom: 1px solid #1a1a1a; cursor: pointer; }
+  .log:hover { background: #161616; }
+  .log .ts { color: var(--text-muted); } .log .src { color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .log .msg { white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+  .log.open .msg { white-space: pre-wrap; word-break: break-word; }
+  .log.err { background: rgba(220,60,61,.07); } .log.err .msg::before { content: "✖ "; color: var(--critical); }
+  .log.warn .msg::before { content: "▲ "; color: var(--warning); }
+  .err-banner { color: var(--critical); padding: 6px 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Tower Control <span>· homelab</span></h1>
+  <div class="chips" id="chips" aria-live="polite"></div>
+  <div class="spacer"></div>
+  <label class="meta">Window
+    <select id="win">
+      <option value="15m">15 min</option><option value="1h" selected>1 h</option><option value="6h">6 h</option><option value="24h">24 h</option>
+    </select>
+  </label>
+  <nav class="links">
+    <a href="http://grafana.home.sachaguerin.fr" target="_blank" rel="noopener">Grafana</a>
+    <a href="http://kibana.home.sachaguerin.fr" target="_blank" rel="noopener">Kibana</a>
+    <a href="http://prometheus.home.sachaguerin.fr" target="_blank" rel="noopener">Prometheus</a>
+    <a href="http://argocd.home.sachaguerin.fr" target="_blank" rel="noopener">ArgoCD</a>
+    <a href="http://longhorn.home.sachaguerin.fr" target="_blank" rel="noopener">Longhorn</a>
+    <a href="http://headlamp.home.sachaguerin.fr" target="_blank" rel="noopener">Headlamp</a>
+  </nav>
+  <span class="meta" id="updated">loading…</span>
+</header>
+
+<main>
+  <section aria-labelledby="h-nodes">
+    <h2 id="h-nodes">Hardware · nodes</h2>
+    <div class="grid-nodes" id="nodes"></div>
+  </section>
+
+  <section aria-labelledby="h-trends">
+    <h2 id="h-trends">Trends</h2>
+    <div class="legend" id="node-legend"></div>
+    <div class="grid-charts">
+      <div class="panel" data-chart="cpu"></div>
+      <div class="panel" data-chart="mem"></div>
+      <div class="panel" data-chart="temp"></div>
+      <div class="panel" data-chart="net"></div>
+    </div>
+  </section>
+
+  <section aria-labelledby="h-pods">
+    <h2 id="h-pods">Pods &amp; alerts</h2>
+    <div class="grid-2">
+      <div class="panel">
+        <div class="toolbar">
+          <input type="search" id="pod-q" placeholder="Filter pods (name, namespace, node)…" aria-label="Filter pods">
+          <select id="pod-ns" aria-label="Namespace"><option value="">All namespaces</option></select>
+          <button id="pod-bad" aria-pressed="false">Problems only</button>
+          <span class="meta">Click a pod to see its logs</span>
+        </div>
+        <div class="scroll"><table id="pods"><thead></thead><tbody></tbody></table></div>
+      </div>
+      <div class="panel">
+        <div class="chart-head"><h3>Firing alerts</h3></div>
+        <div id="alerts"></div>
+        <div class="chart-head" style="margin-top:14px"><h3>Pod problems</h3></div>
+        <div id="problems"></div>
+      </div>
+    </div>
+  </section>
+
+  <section aria-labelledby="h-logs">
+    <h2 id="h-logs">Logs <span class="meta" id="log-count"></span></h2>
+    <div class="panel">
+      <div class="toolbar">
+        <input type="search" id="log-q" placeholder='Search messages (e.g. timeout -healthz "connection refused")' aria-label="Search logs">
+        <select id="log-src" aria-label="Source"><option value="">All sources</option><option value="pods">Pods</option><option value="talos-service">Talos services</option><option value="talos-kernel">Kernel</option></select>
+        <select id="log-ns" aria-label="Namespace"><option value="">All namespaces</option></select>
+        <select id="log-node" aria-label="Node"><option value="">All nodes</option></select>
+        <input type="search" id="log-pod" placeholder="Pod" aria-label="Pod" style="max-width:220px">
+        <button id="log-err" aria-pressed="false">Errors only</button>
+        <button id="log-live" aria-pressed="true">● Live</button>
+      </div>
+      <div data-chart="logvol"></div>
+      <div class="logs" id="logs" role="log" aria-label="Log lines, newest first"></div>
+    </div>
+  </section>
+</main>
+
+<script>
+"use strict";
+const $ = (s, el = document) => el.querySelector(s);
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); for (const k of kids) e.append(k); return e; };
+const SVG = "http://www.w3.org/2000/svg";
+const sv = (tag, attrs = {}) => { const e = document.createElementNS(SVG, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); return e; };
+const SLOTS = ["var(--series-1)", "var(--series-2)", "var(--series-3)"];
+const WIN_S = { "15m": 900, "1h": 3600, "6h": 21600, "24h": 86400 };
+
+/* ---------- formatting ---------- */
+const fmtPct = v => v == null || isNaN(v) ? "–" : `${v.toFixed(v < 10 ? 1 : 0)} %`;
+const fmtBytes = b => { if (b == null || isNaN(b)) return "–"; const u = ["B", "KiB", "MiB", "GiB", "TiB"]; let i = 0; while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; } return `${b.toFixed(b < 10 && i ? 1 : 0)} ${u[i]}`; };
+const fmtRate = b => b == null ? "–" : fmtBytes(b) + "/s";
+const fmtCores = c => c == null ? "–" : c < 1 ? `${Math.round(c * 1000)} m` : c.toFixed(2);
+const fmtDur = s => { if (s == null) return "–"; const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60); return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m`; };
+const fmtTime = (t, withDate) => new Date(t).toLocaleTimeString([], withDate ? { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" } : { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+function level(v, warn, crit) { return v == null ? null : v >= crit ? "critical" : v >= warn ? "warning" : "good"; }
+function statusEl(kind, text) { const icon = { good: "●", warning: "▲", serious: "▲", critical: "✖" }[kind]; return el("span", { className: `status s-${kind}` }, el("i", { textContent: icon }), text); }
+
+/* ---------- data access (proxied & whitelisted by nginx) ---------- */
+async function prom(query) {
+  const r = await fetch(`api/prom/query?query=${encodeURIComponent(query)}`);
+  if (!r.ok) throw new Error(`prometheus ${r.status}`);
+  return (await r.json()).data.result;
+}
+async function promRange(query, winS) {
+  const end = Math.floor(Date.now() / 1000), step = Math.max(15, Math.round(winS / 120));
+  const r = await fetch(`api/prom/query_range?query=${encodeURIComponent(query)}&start=${end - winS}&end=${end}&step=${step}`);
+  if (!r.ok) throw new Error(`prometheus ${r.status}`);
+  return (await r.json()).data.result;
+}
+async function es(body) {
+  const r = await fetch("api/es/search", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (!r.ok) throw new Error(`elasticsearch ${r.status}`);
+  return r.json();
+}
+const byLabel = (res, label) => Object.fromEntries(res.map(x => [x.metric[label], +x.value[1]]));
+
+/* ---------- state ---------- */
+const state = { nodes: [], ipToNode: {}, color: {}, win: "1h", pods: [], podSort: "cpu", podBad: false, logErr: false, live: true };
+
+/* ---------- line chart with crosshair tooltip ---------- */
+function lineChart(host, { title, unit, fmt, series, yMax }) {
+  host.replaceChildren();
+  const head = el("div", { className: "chart-head" }, el("h3", { textContent: title }), el("span", { className: "unit", textContent: unit }));
+  const tableBtn = el("button", { textContent: "Table", ariaPressed: "false" });
+  head.append(tableBtn);
+  const box = el("div", { className: "chart" });
+  host.append(head, box);
+  const W = 560, H = 170, L = 44, R = 8, T = 8, B = 20;
+  const all = series.flatMap(s => s.points);
+  if (!all.length) { box.append(el("div", { className: "empty", textContent: "No data" })); return; }
+  const t0 = Math.min(...all.map(p => p[0])), t1 = Math.max(...all.map(p => p[0]));
+  const max = yMax ?? niceMax(Math.max(...all.map(p => p[1]), 0));
+  const x = t => L + (t - t0) / Math.max(1, t1 - t0) * (W - L - R), y = v => T + (1 - v / max) * (H - T - B);
+  const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `${title}, ${series.map(s => s.name).join(", ")}` });
+  for (let i = 0; i <= 4; i++) {
+    const v = max * i / 4, yy = y(v);
+    svg.append(sv("line", { x1: L, x2: W - R, y1: yy, y2: yy, stroke: "var(--grid)", "stroke-width": 1 }));
+    const tx = sv("text", { x: L - 6, y: yy + 3.5, "text-anchor": "end" }); tx.textContent = fmt(v); svg.append(tx);
+  }
+  const span = t1 - t0;
+  for (let i = 0; i <= 3; i++) {
+    const t = t0 + span * i / 3, tx = sv("text", { x: x(t), y: H - 4, "text-anchor": i === 0 ? "start" : i === 3 ? "end" : "middle" });
+    tx.textContent = new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }); svg.append(tx);
+  }
+  for (const s of series) {
+    if (!s.points.length) continue;
+    const d = s.points.map((p, i) => `${i ? "L" : "M"}${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join("");
+    svg.append(sv("path", { d, fill: "none", stroke: s.color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+  }
+  const cross = sv("line", { y1: T, y2: H - B, stroke: "var(--text-muted)", "stroke-width": 1, visibility: "hidden" });
+  const dots = series.map(s => { const c = sv("circle", { r: 4, fill: s.color, stroke: "var(--surface-1)", "stroke-width": 2, visibility: "hidden" }); svg.append(c); return c; });
+  svg.append(cross);
+  const hit = sv("rect", { x: L, y: T, width: W - L - R, height: H - T - B, fill: "transparent" });
+  svg.append(hit);
+  const tip = el("div", { className: "tip" });
+  box.append(svg, tip);
+  const nearest = (pts, t) => pts.reduce((a, p) => Math.abs(p[0] - t) < Math.abs(a[0] - t) ? p : a, pts[0]);
+  hit.addEventListener("pointermove", ev => {
+    const rect = svg.getBoundingClientRect(), sx = (ev.clientX - rect.left) / rect.width * W;
+    const t = t0 + (sx - L) / (W - L - R) * span;
+    const ref = nearest(series.find(s => s.points.length).points, t);
+    cross.setAttribute("x1", x(ref[0])); cross.setAttribute("x2", x(ref[0])); cross.setAttribute("visibility", "visible");
+    tip.replaceChildren(el("div", { className: "t", textContent: new Date(ref[0]).toLocaleString() }));
+    series.forEach((s, i) => {
+      if (!s.points.length) return;
+      const p = nearest(s.points, ref[0]);
+      dots[i].setAttribute("cx", x(p[0])); dots[i].setAttribute("cy", y(p[1])); dots[i].setAttribute("visibility", "visible");
+      tip.append(el("div", { className: "row" }, el("span", { className: "swatch", style: `background:${s.color}` }), el("span", { textContent: s.name }), el("b", { textContent: fmt(p[1]) })));
+    });
+    tip.style.display = "block";
+    const px = x(ref[0]) / W * rect.width;
+    tip.style.left = `${Math.min(px + 12, rect.width - tip.offsetWidth)}px`; tip.style.top = "6px";
+  });
+  hit.addEventListener("pointerleave", () => { tip.style.display = "none"; cross.setAttribute("visibility", "hidden"); dots.forEach(d => d.setAttribute("visibility", "hidden")); });
+  // table view (accessibility / exact values)
+  const tbl = el("div", { className: "scroll", hidden: true, style: "max-height:170px" });
+  const times = series.find(s => s.points.length).points.map(p => p[0]);
+  const t = el("table"), hr = el("tr", {}, el("th", { textContent: "Time" }));
+  series.forEach(s => hr.append(el("th", { className: "num", textContent: s.name })));
+  t.append(el("thead", {}, hr));
+  const tb = el("tbody");
+  for (const tm of times.slice().reverse()) {
+    const r = el("tr", {}, el("td", { textContent: fmtTime(tm) }));
+    series.forEach(s => { const p = s.points.find(q => q[0] === tm); r.append(el("td", { className: "num", textContent: p ? fmt(p[1]) : "–" })); });
+    tb.append(r);
+  }
+  t.append(tb); tbl.append(t); host.append(tbl);
+  tableBtn.onclick = () => { const on = tbl.hidden; tbl.hidden = !on; box.hidden = on; tableBtn.ariaPressed = String(on); };
+}
+function niceMax(v) { if (v <= 0) return 1; const p = 10 ** Math.floor(Math.log10(v)), n = v / p; return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * p; }
+
+/* ---------- stacked bar chart (log volume) ---------- */
+function volumeChart(host, buckets) {
+  host.replaceChildren();
+  const legend = el("div", { className: "legend" },
+    el("span", {}, el("span", { className: "swatch", style: "background:var(--critical)" }), "✖ Errors"),
+    el("span", {}, el("span", { className: "swatch", style: "background:var(--neutral)" }), "Other lines"));
+  const box = el("div", { className: "chart", style: "margin-bottom:10px" });
+  host.append(legend, box);
+  if (!buckets.length) { box.append(el("div", { className: "empty", textContent: "No logs in this window" })); return; }
+  const W = 1200, H = 90, L = 44, B = 16, T = 4, n = buckets.length;
+  const max = niceMax(Math.max(...buckets.map(b => b.doc_count), 1));
+  const bw = (W - L) / n, y = v => T + (1 - v / max) * (H - T - B);
+  const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Log lines over time, errors stacked at the base", preserveAspectRatio: "none", style: "height:90px" });
+  for (const v of [0, max / 2, max]) {
+    svg.append(sv("line", { x1: L, x2: W, y1: y(v), y2: y(v), stroke: "var(--grid)" }));
+    const tx = sv("text", { x: L - 6, y: y(v) + 3.5, "text-anchor": "end" }); tx.textContent = Math.round(v).toLocaleString(); svg.append(tx);
+  }
+  const tip = el("div", { className: "tip" });
+  buckets.forEach((b, i) => {
+    const err = b.err.doc_count, other = b.doc_count - err, x0 = L + i * bw + 1, w = Math.max(1, bw - 2);
+    const g = sv("g");
+    if (err) g.append(sv("rect", { x: x0, y: y(err), width: w, height: y(0) - y(err), fill: "var(--critical)", rx: Math.min(2, w / 2) }));
+    if (other) g.append(sv("rect", { x: x0, y: y(b.doc_count), width: w, height: Math.max(0, y(err) - y(b.doc_count) - (err ? 2 : 0)), fill: "var(--neutral)", rx: Math.min(2, w / 2) }));
+    const hit = sv("rect", { x: L + i * bw, y: T, width: bw, height: H - T - B, fill: "transparent" });
+    hit.addEventListener("pointerenter", () => {
+      g.setAttribute("opacity", ".75");
+      tip.replaceChildren(el("div", { className: "t", textContent: new Date(b.key).toLocaleString() }),
+        el("div", { className: "row" }, el("span", { className: "swatch", style: "background:var(--critical)" }), "Errors", el("b", { textContent: err.toLocaleString() })),
+        el("div", { className: "row" }, el("span", { className: "swatch", style: "background:var(--neutral)" }), "Other", el("b", { textContent: other.toLocaleString() })));
+      tip.style.display = "block";
+      const rect = svg.getBoundingClientRect(), px = (L + i * bw) / W * rect.width;
+      tip.style.left = `${Math.min(px + 10, rect.width - tip.offsetWidth)}px`; tip.style.top = "0px";
+    });
+    hit.addEventListener("pointerleave", () => { g.removeAttribute("opacity"); tip.style.display = "none"; });
+    svg.append(g, hit);
+  });
+  [0, Math.floor(n / 2), n - 1].forEach((i, k) => { const tx = sv("text", { x: L + i * bw + (k === 2 ? bw : 0), y: H - 3, "text-anchor": ["start", "middle", "end"][k] }); tx.textContent = new Date(buckets[i].key).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }); svg.append(tx); });
+  box.append(svg, tip);
+}
+
+/* ---------- nodes / hardware ---------- */
+const nodeOf = inst => state.ipToNode[(inst || "").split(":")[0]];
+function perNode(res) { const o = {}; for (const x of res) { const n = x.metric.node || nodeOf(x.metric.instance); if (n) o[n] = +x.value[1]; } return o; }
+
+async function loadNodes() {
+  const info = await prom("kube_node_info");
+  state.ipToNode = Object.fromEntries(info.map(x => [x.metric.internal_ip, x.metric.node]));
+  state.nodes = info.map(x => ({ name: x.metric.node, ip: x.metric.internal_ip, os: x.metric.os_image, kubelet: x.metric.kubelet_version })).sort((a, b) => a.name.localeCompare(b.name));
+  // color follows the entity: fixed slot per node name, never per rank
+  state.nodes.forEach((n, i) => { state.color[n.name] ??= SLOTS[i % SLOTS.length]; });
+  const leg = $("#node-legend"); leg.replaceChildren();
+  for (const n of state.nodes) leg.append(el("span", {}, el("span", { className: "swatch", style: `background:${state.color[n.name]}` }), n.name));
+  for (const sel of [$("#log-node")]) { const cur = sel.value; sel.replaceChildren(el("option", { value: "", textContent: "All nodes" }), ...state.nodes.map(n => el("option", { value: n.name, textContent: n.name }))); sel.value = cur; }
+}
+
+async function renderNodes() {
+  const Q = {
+    cpu: '100 * (1 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[2m])))',
+    cores: 'count by (instance) (node_cpu_seconds_total{mode="idle"})',
+    mem: '100 * (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)',
+    memTotal: 'node_memory_MemTotal_bytes',
+    disk: '100 * (1 - node_filesystem_avail_bytes{mountpoint="/var"} / node_filesystem_size_bytes{mountpoint="/var"})',
+    temp: 'max by (instance) (node_hwmon_temp_celsius)',
+    load: 'node_load1',
+    up: 'time() - node_boot_time_seconds',
+    rx: 'sum by (instance) (rate(node_network_receive_bytes_total{device!~"lo|veth.*|cni.*|flannel.*|cali.*|lxc.*|kube.*"}[2m]))',
+    tx: 'sum by (instance) (rate(node_network_transmit_bytes_total{device!~"lo|veth.*|cni.*|flannel.*|cali.*|lxc.*|kube.*"}[2m]))',
+    ready: 'kube_node_status_condition{condition="Ready",status="true"}',
+    pods: 'count by (node) (kube_pod_info) ',
+    gpuName: 'nvidia_smi_gpu_info', gpuUtil: '100 * nvidia_smi_utilization_gpu_ratio', gpuTemp: 'nvidia_smi_temperature_gpu',
+    gpuMem: 'nvidia_smi_memory_used_bytes', gpuMemT: 'nvidia_smi_memory_total_bytes', gpuPow: 'nvidia_smi_power_draw_watts',
+  };
+  const keys = Object.keys(Q), res = await Promise.all(keys.map(k => prom(Q[k]).catch(() => [])));
+  const m = Object.fromEntries(keys.map((k, i) => [k, perNode(res[i])]));
+  const gpuNames = Object.fromEntries(res[keys.indexOf("gpuName")].map(x => [x.metric.node, x.metric.name]));
+  const host = $("#nodes"); host.replaceChildren();
+  for (const n of state.nodes) {
+    const N = n.name, ready = m.ready[N] === 1;
+    const card = el("div", { className: "panel" });
+    card.append(el("div", { className: "node-head" },
+      el("span", { className: "swatch", style: `background:${state.color[N]}` }),
+      el("h3", { textContent: N }),
+      ready ? statusEl("good", "Ready") : statusEl("critical", "Not ready"),
+      el("div", { className: "sub", textContent: `${n.ip} · ${n.os}` })));
+    const meters = el("div", { className: "meters" });
+    const meter = (label, v, txt, warn, crit) => {
+      const lv = level(v, warn, crit), fill = el("div", { className: "fill", style: `width:${Math.min(100, v || 0)}%` });
+      if (lv && lv !== "good") fill.style.background = `var(--${lv})`;
+      const val = el("span", { className: "val" });
+      if (lv && lv !== "good") val.append(statusEl(lv, txt)); else val.textContent = txt;
+      meters.append(el("div", { className: "meter" }, el("label", { textContent: label }), el("div", { className: "track", role: "meter", ariaLabel: label, ariaValueNow: v ?? 0, ariaValueMin: 0, ariaValueMax: 100 }, fill), val));
+    };
+    meter("CPU", m.cpu[N], `${fmtPct(m.cpu[N])} of ${m.cores[N] ?? "?"}c`, 75, 90);
+    meter("Memory", m.mem[N], `${fmtPct(m.mem[N])} of ${fmtBytes(m.memTotal[N])}`, 80, 92);
+    meter("Disk /var", m.disk[N], fmtPct(m.disk[N]), 80, 90);
+    const t = m.temp[N];
+    meter("Temp", t, t == null ? "–" : `${t.toFixed(0)} °C`, 75, 88);
+    card.append(meters);
+    card.append(el("div", { className: "facts" },
+      ...[["Load 1m", m.load[N]?.toFixed(2) ?? "–"], ["Net ↓ / ↑", `${fmtRate(m.rx[N])} / ${fmtRate(m.tx[N])}`], ["Uptime", fmtDur(m.up[N])], ["Pods", m.pods[N] ?? "–"], ["Kubelet", n.kubelet]]
+        .map(([k, v]) => el("div", { className: "fact" }, el("small", { textContent: k }), el("b", { textContent: v })))));
+    if (gpuNames[N]) {
+      const g = el("div", { className: "gpu" }, el("h4", { textContent: `GPU · ${gpuNames[N]}` }));
+      const gm = el("div", { className: "meters" }); g.append(gm);
+      const memPct = m.gpuMemT[N] ? 100 * m.gpuMem[N] / m.gpuMemT[N] : null;
+      [["Util", m.gpuUtil[N], fmtPct(m.gpuUtil[N]), 90, 98], ["VRAM", memPct, `${fmtBytes(m.gpuMem[N])} / ${fmtBytes(m.gpuMemT[N])}`, 85, 95], ["Temp", m.gpuTemp[N], m.gpuTemp[N] == null ? "–" : `${m.gpuTemp[N].toFixed(0)} °C`, 80, 88]]
+        .forEach(([l, v, txt, w, c]) => { const lv = level(v, w, c); const fill = el("div", { className: "fill", style: `width:${Math.min(100, v || 0)}%` }); if (lv && lv !== "good") fill.style.background = `var(--${lv})`; const val = el("span", { className: "val" }); if (lv && lv !== "good") val.append(statusEl(lv, txt)); else val.textContent = txt; gm.append(el("div", { className: "meter" }, el("label", { textContent: l }), el("div", { className: "track" }, fill), val)); });
+      gm.append(el("div", { className: "meter" }, el("label", { textContent: "Power" }), el("span"), el("span", { className: "val", textContent: m.gpuPow[N] == null ? "–" : `${m.gpuPow[N].toFixed(0)} W` })));
+      card.append(g);
+    }
+    host.append(card);
+  }
+  const readyCount = Object.values(m.ready).filter(v => v === 1).length;
+  return { readyCount };
+}
+
+async function renderTrends() {
+  const winS = WIN_S[state.win];
+  const defs = [
+    ["cpu", "CPU usage", "% of all cores", '100 * (1 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[2m])))', v => `${v.toFixed(0)}%`, 100],
+    ["mem", "Memory usage", "% of RAM", '100 * (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)', v => `${v.toFixed(0)}%`, 100],
+    ["temp", "Hottest sensor", "°C", 'max by (instance) (node_hwmon_temp_celsius)', v => `${v.toFixed(0)}°`, null],
+    ["net", "Network received", "bytes/s, physical NICs", 'sum by (instance) (rate(node_network_receive_bytes_total{device!~"lo|veth.*|cni.*|flannel.*|cali.*|lxc.*|kube.*"}[2m]))', fmtRate, null],
+  ];
+  await Promise.all(defs.map(async ([id, title, unit, q, fmt, yMax]) => {
+    const res = await promRange(q, winS).catch(() => []);
+    const series = state.nodes.map(n => {
+      const r = res.find(x => nodeOf(x.metric.instance) === n.name);
+      return { name: n.name, color: state.color[n.name], points: r ? r.values.map(([t, v]) => [t * 1000, +v]) : [] };
+    });
+    lineChart($(`[data-chart="${id}"]`), { title, unit, fmt, series, yMax });
+  }));
+}
+
+/* ---------- pods ---------- */
+async function loadPods() {
+  const [info, phase, cpu, mem, restarts, rec, waiting, ready] = await Promise.all([
+    prom("kube_pod_info"),
+    prom("kube_pod_status_phase == 1"),
+    prom('sum by (namespace, pod) (rate(container_cpu_usage_seconds_total{container!=""}[5m]))'),
+    prom('sum by (namespace, pod) (container_memory_working_set_bytes{container!=""})'),
+    prom("sum by (namespace, pod) (kube_pod_container_status_restarts_total)"),
+    prom("sum by (namespace, pod) (increase(kube_pod_container_status_restarts_total[1h]))"),
+    prom("kube_pod_container_status_waiting_reason == 1"),
+    prom('kube_pod_status_ready{condition="true"} == 0'),
+  ]);
+  const key = x => `${x.metric.namespace}/${x.metric.pod}`;
+  const map = res => Object.fromEntries(res.map(x => [key(x), +x.value[1]]));
+  const ph = Object.fromEntries(phase.map(x => [key(x), x.metric.phase]));
+  const wait = {}; for (const x of waiting) wait[key(x)] = x.metric.reason;
+  const notReady = new Set(ready.map(key));
+  const C = map(cpu), M = map(mem), Rs = map(restarts), Rh = map(rec);
+  state.pods = info.map(x => {
+    const k = key(x), p = { ns: x.metric.namespace, pod: x.metric.pod, node: x.metric.node || "–", phase: ph[k] || "Unknown", cpu: C[k] ?? 0, mem: M[k] ?? 0, restarts: Rs[k] ?? 0, recent: Math.round(Rh[k] ?? 0), reason: wait[k] };
+    p.problem = p.reason ? p.reason : p.phase === "Failed" || p.phase === "Unknown" || p.phase === "Pending" ? p.phase : p.phase === "Running" && notReady.has(k) ? "NotReady" : p.recent > 0 ? `${p.recent} restart(s) in 1h` : null;
+    if (p.phase === "Succeeded") p.problem = null;
+    return p;
+  });
+  const nsSel = $("#pod-ns"), cur = nsSel.value;
+  const nss = [...new Set(state.pods.map(p => p.ns))].sort();
+  nsSel.replaceChildren(el("option", { value: "", textContent: "All namespaces" }), ...nss.map(n => el("option", { value: n, textContent: n })));
+  nsSel.value = cur;
+  renderPods();
+  renderProblems();
+}
+
+const POD_COLS = [["ns", "Namespace"], ["pod", "Pod"], ["node", "Node"], ["phase", "Status"], ["cpu", "CPU", "num"], ["mem", "Memory", "num"], ["restarts", "Restarts", "num"]];
+function renderPods() {
+  const q = $("#pod-q").value.trim().toLowerCase(), ns = $("#pod-ns").value;
+  let rows = state.pods.filter(p => p.phase !== "Succeeded" && (!ns || p.ns === ns) && (!q || `${p.ns} ${p.pod} ${p.node}`.toLowerCase().includes(q)) && (!state.podBad || p.problem));
+  const s = state.podSort, num = ["cpu", "mem", "restarts"].includes(s);
+  rows.sort((a, b) => num ? b[s] - a[s] : String(a[s]).localeCompare(String(b[s])));
+  const thead = $("#pods thead"), tbody = $("#pods tbody");
+  const hr = el("tr");
+  for (const [k, label, cls] of POD_COLS) {
+    const th = el("th", { className: `sortable ${cls || ""} ${k === s ? "sorted" : ""}`, textContent: label, tabIndex: 0, scope: "col" });
+    th.onclick = th.onkeydown = ev => { if (ev.type === "keydown" && ev.key !== "Enter") return; state.podSort = k; renderPods(); };
+    hr.append(th);
+  }
+  thead.replaceChildren(hr);
+  tbody.replaceChildren(...rows.slice(0, 200).map(p => {
+    const status = el("td");
+    if (p.problem) status.append(statusEl(p.reason || p.phase !== "Running" ? "critical" : "warning", p.problem)); else status.append(statusEl("good", p.phase));
+    const tr = el("tr", { className: "click", title: "Show this pod's logs" },
+      el("td", { textContent: p.ns }), el("td", { className: "trunc", textContent: p.pod }), el("td", { textContent: p.node }), status,
+      el("td", { className: "num", textContent: fmtCores(p.cpu) }), el("td", { className: "num", textContent: fmtBytes(p.mem) }), el("td", { className: "num", textContent: p.restarts }));
+    tr.onclick = () => showPodLogs(p);
+    return tr;
+  }));
+  if (!rows.length) tbody.append(el("tr", {}, el("td", { colSpan: 7, className: "empty", textContent: "No pods match" })));
+}
+function renderProblems() {
+  const host = $("#problems"), bad = state.pods.filter(p => p.problem);
+  host.replaceChildren(...(bad.length ? bad.slice(0, 12).map(p => {
+    const d = el("div", { className: `alert ${p.reason || p.phase !== "Running" ? "critical" : "warning"}`, style: "cursor:pointer" },
+      el("div", { className: "name" }, statusEl(p.reason || p.phase !== "Running" ? "critical" : "warning", p.problem)),
+      el("p", { textContent: `${p.ns}/${p.pod} on ${p.node}` }));
+    d.onclick = () => showPodLogs(p);
+    return d;
+  }) : [el("div", { className: "empty" }, statusEl("good", "All pods healthy"))]));
+  if (bad.length > 12) host.append(el("div", { className: "meta", textContent: `+${bad.length - 12} more, use “Problems only”` }));
+  return bad.length;
+}
+function showPodLogs(p) {
+  $("#log-ns").value = p.ns; if ($("#log-ns").value !== p.ns) $("#log-ns").append(el("option", { value: p.ns, textContent: p.ns })), $("#log-ns").value = p.ns;
+  $("#log-pod").value = p.pod; $("#log-src").value = "pods"; $("#log-node").value = "";
+  loadLogs(); $("#h-logs").scrollIntoView({ behavior: "smooth" });
+}
+
+/* ---------- alerts ---------- */
+async function loadAlerts() {
+  const r = await fetch("api/prom/alerts"); if (!r.ok) throw new Error(`alerts ${r.status}`);
+  const alerts = (await r.json()).data.alerts.filter(a => a.state === "firing" && !["Watchdog", "InfoInhibitor"].includes(a.labels.alertname));
+  const host = $("#alerts");
+  host.replaceChildren(...(alerts.length ? alerts.map(a => {
+    const sev = a.labels.severity === "critical" ? "critical" : "warning";
+    return el("div", { className: `alert ${sev}` }, el("div", { className: "name" }, statusEl(sev, a.labels.alertname)),
+      el("p", { textContent: [a.labels.namespace, a.labels.pod || a.labels.instance || a.labels.node].filter(Boolean).join(" · ") }),
+      el("p", { textContent: a.annotations.summary || a.annotations.description || "" }));
+  }) : [el("div", { className: "empty" }, statusEl("good", "No alert firing"))]));
+  return alerts;
+}
+
+/* ---------- logs ---------- */
+const ERROR_Q = { bool: { minimum_should_match: 1, should: [
+  { terms: { "talos.talos-level": ["error", "fatal", "panic"] } },
+  { terms: { "log.level": ["error", "ERROR", "fatal", "FATAL", "critical", "CRITICAL"] } },
+  { query_string: { fields: ["message"], query: "error OR fatal OR panic OR exception OR failed OR \"level=error\" OR \"E1*\"", analyze_wildcard: false } },
+] } };
+function logFilters(withNs = true) {
+  const f = [{ range: { "@timestamp": { gte: `now-${state.win}` } } }];
+  const src = $("#log-src").value, ns = $("#log-ns").value, node = $("#log-node").value, pod = $("#log-pod").value.trim(), q = $("#log-q").value.trim();
+  if (src === "pods") f.push({ exists: { field: "kubernetes.pod.name" } });
+  else if (src) f.push({ term: { tags: src } });
+  if (withNs && ns) f.push({ term: { "kubernetes.namespace": ns } });
+  if (node) f.push({ bool: { minimum_should_match: 1, should: [{ term: { "kubernetes.node.name": node } }, { term: { "tower.node": node } }] } });
+  if (pod) f.push({ wildcard: { "kubernetes.pod.name": { value: `*${pod}*` } } });
+  if (q) f.push({ simple_query_string: { query: q, fields: ["message"], default_operator: "and" } });
+  if (state.logErr) f.push(ERROR_Q);
+  return f;
+}
+let logBusy = false;
+async function loadLogs() {
+  if (logBusy) return; logBusy = true;
+  try {
+    const winS = WIN_S[state.win], interval = `${Math.max(10, Math.round(winS / 90))}s`;
+    const res = await es({
+      size: 300, track_total_hits: true, sort: [{ "@timestamp": "desc" }],
+      _source: ["@timestamp", "message", "kubernetes.namespace", "kubernetes.pod.name", "kubernetes.container.name", "kubernetes.node.name", "tower.node", "tags", "talos", "log.level", "agent.name"],
+      query: { bool: { filter: logFilters() } },
+      aggs: {
+        vol: { date_histogram: { field: "@timestamp", fixed_interval: interval, min_doc_count: 0, extended_bounds: { min: `now-${state.win}`, max: "now" } }, aggs: { err: { filter: ERROR_Q } } },
+        nsAll: { global: {}, aggs: { r: { filter: { range: { "@timestamp": { gte: `now-${state.win}` } } }, aggs: { ns: { terms: { field: "kubernetes.namespace", size: 100 } } } } } },
+      },
+    });
+    const total = res.hits.total.value;
+    $("#log-count").textContent = `· ${total.toLocaleString()}${res.hits.total.relation === "gte" ? "+" : ""} lines in window`;
+    volumeChart($('[data-chart="logvol"]'), res.aggregations.vol.buckets);
+    const nsSel = $("#log-ns"), cur = nsSel.value;
+    nsSel.replaceChildren(el("option", { value: "", textContent: "All namespaces" }), ...res.aggregations.nsAll.r.ns.buckets.map(b => el("option", { value: b.key, textContent: `${b.key} (${b.doc_count.toLocaleString()})` })));
+    if (cur && ![...nsSel.options].some(o => o.value === cur)) nsSel.append(el("option", { value: cur, textContent: cur }));
+    nsSel.value = cur;
+    const box = $("#logs"), open = new Set([...box.querySelectorAll(".log.open")].map(e => e.dataset.id));
+    box.replaceChildren(...res.hits.hits.map(h => logRow(h, open)));
+    if (!res.hits.hits.length) box.append(el("div", { className: "empty", textContent: "No log lines match these filters." }));
+    window.__logsError = null;
+  } catch (e) {
+    $("#logs").replaceChildren(el("div", { className: "err-banner", textContent: `Cannot query Elasticsearch: ${e.message}` }));
+  } finally { logBusy = false; }
+}
+function logRow(h, open) {
+  const s = h._source, k = s.kubernetes || {}, t = s.talos || {};
+  const isTalos = (s.tags || []).includes("talos");
+  const node = k.node?.name || s.tower?.node || s.agent?.name || "";
+  const src = isTalos ? `talos/${t["talos-service"] || "kernel"}` : `${k.namespace}/${k.pod?.name}${k.container?.name ? ` · ${k.container.name}` : ""}`;
+  const msg = String(s.message ?? "");
+  const lvl = (t["talos-level"] || s.log?.level || "").toLowerCase();
+  const isErr = /^(error|fatal|panic|critical)$/.test(lvl) || /\b(error|fatal|panic|exception|failed)\b|level=error/i.test(msg);
+  const isWarn = !isErr && (/^warn/.test(lvl) || /\bwarn(ing)?\b|level=warn/i.test(msg));
+  const row = el("div", { className: `log${isErr ? " err" : isWarn ? " warn" : ""}${open.has(h._id) ? " open" : ""}`, tabIndex: 0 },
+    el("span", { className: "ts", textContent: fmtTime(s["@timestamp"]), title: s["@timestamp"] }),
+    el("span", { className: "src", textContent: node, title: node }),
+    el("span", { className: "src", textContent: src, title: src }),
+    el("span", { className: "msg", textContent: msg }));
+  row.dataset.id = h._id;
+  row.onclick = row.onkeydown = ev => { if (ev.type === "keydown" && ev.key !== "Enter") return; row.classList.toggle("open"); };
+  return row;
+}
+
+/* ---------- header chips ---------- */
+function chip(label, value, status) {
+  const c = el("div", { className: "chip" });
+  if (status) c.append(statusEl(status, ""));
+  c.append(el("b", { textContent: value }), el("small", { textContent: label }));
+  return c;
+}
+
+/* ---------- refresh loop ---------- */
+async function refreshAll() {
+  const errors = [];
+  const guard = (name, p) => p.catch(e => { errors.push(`${name}: ${e.message}`); return null; });
+  if (!state.nodes.length) await guard("nodes", loadNodes());
+  const [nodesRes, , , alerts] = await Promise.all([
+    guard("hardware", renderNodes()), guard("trends", renderTrends()), guard("pods", loadPods()), guard("alerts", loadAlerts()),
+    state.live ? guard("logs", loadLogs()) : null,
+  ]);
+  const bad = state.pods.filter(p => p.problem).length, running = state.pods.filter(p => p.phase === "Running").length;
+  const chips = $("#chips"); chips.replaceChildren(
+    chip("nodes ready", `${nodesRes?.readyCount ?? "?"}/${state.nodes.length}`, nodesRes && nodesRes.readyCount === state.nodes.length ? "good" : "critical"),
+    chip("pods running", running),
+    chip("pod problems", bad, bad ? "warning" : "good"),
+    chip("alerts firing", alerts ? alerts.length : "?", !alerts ? "serious" : alerts.some(a => a.labels.severity === "critical") ? "critical" : alerts.length ? "warning" : "good"));
+  $("#updated").textContent = errors.length ? `⚠ ${errors.join(" · ")}` : `updated ${fmtTime(Date.now())}`;
+}
+
+$("#win").onchange = e => { state.win = e.target.value; refreshAll(); };
+$("#pod-q").oninput = renderPods; $("#pod-ns").onchange = renderPods;
+$("#pod-bad").onclick = e => { state.podBad = !state.podBad; e.target.ariaPressed = String(state.podBad); renderPods(); };
+$("#log-err").onclick = e => { state.logErr = !state.logErr; e.target.ariaPressed = String(state.logErr); loadLogs(); };
+$("#log-live").onclick = e => { state.live = !state.live; e.target.ariaPressed = String(state.live); e.target.textContent = state.live ? "● Live" : "❚❚ Paused"; };
+for (const id of ["#log-src", "#log-ns", "#log-node"]) $(id).onchange = loadLogs;
+let deb; for (const id of ["#log-q", "#log-pod"]) $(id).oninput = () => { clearTimeout(deb); deb = setTimeout(loadLogs, 350); };
+
+refreshAll();
+setInterval(refreshAll, 15000);
+setInterval(() => { if (state.live && !document.hidden) loadLogs(); }, 5000);
+</script>
+</body>
+</html>

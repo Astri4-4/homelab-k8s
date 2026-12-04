@@ -1,0 +1,16 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: tower
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/Astri4-4/homelab-k8s.git
+    targetRevision: master
+    path: apps/tower
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: logging
+  syncPolicy:
+    automated: { prune: true, selfHeal: true }
