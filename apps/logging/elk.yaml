@@ -155,7 +155,7 @@ spec:
         fields: { tower: { node: opnsense } }
         fields_under_root: true
         processors: &syslog
-          - syslog: { field: message }   # RFC 3164 et 5424 (auto)
+          - syslog: { field: message, timezone: Europe/Paris }   # RFC 3164 (sans fuseau, heure locale) et 5424
       - type: udp
         id: syslog-truenas
         host: 0.0.0.0:5515
