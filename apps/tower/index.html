@@ -440,7 +440,8 @@ function volumeChart(host, buckets) {
 /* ---------- nodes / hardware ---------- */
 // node_exporter on FreeBSD (OPNsense) has no MemAvailable/hwmon: fall back to its own series
 const MEM_TOTAL = s => `(node_memory_MemTotal_bytes${s} or node_memory_size_bytes${s})`;
-const MEM_AVAIL = s => `(node_memory_MemAvailable_bytes${s} or (node_memory_free_bytes${s} + node_memory_inactive_bytes${s} + node_memory_cache_bytes${s}))`;
+// ZFS ARC (TrueNAS) is reclaimable cache but Linux doesn't count it in MemAvailable
+const MEM_AVAIL = s => `((node_memory_MemAvailable_bytes${s} + (node_zfs_arc_size${s} or node_memory_MemAvailable_bytes${s} * 0)) or (node_memory_free_bytes${s} + node_memory_inactive_bytes${s} + node_memory_cache_bytes${s}))`;
 const MEM_PCT = `100 * (1 - ${MEM_AVAIL("")} / ${MEM_TOTAL("")})`;
 const TEMP_MAX = 'max by (instance) (node_hwmon_temp_celsius) or max by (instance) (node_cpu_temperature_celsius)';
 const nodeOf = inst => state.ipToNode[(inst || "").split(":")[0]];

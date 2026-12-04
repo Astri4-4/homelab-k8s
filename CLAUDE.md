@@ -62,6 +62,11 @@ anything pushed to master gets deployed. Comments in manifests are in French.
   OPNsense: plugin os-node_exporter (listen on LAN). TrueNAS: custom app `prom/node-exporter` (host network + pid, `/:/host:ro,rslave`, `--path.rootfs=/host`).
 - Logs: Filebeat UDP syslog inputs on every node (hostNetwork). Devices send to 192.168.10.120: OPNsense → udp 5514, TrueNAS → udp 5515.
   The port sets `tower.node` (the global add_fields skips events that already have it). Tag `syslog`; app name is in `log.syslog.appname`.
+  RFC 3164 timestamps (TrueNAS) have no zone: the syslog processor reads them as Europe/Paris.
+- Set up 2026-12-04 through the APIs: OPNsense 26.7.10p2, os-node_exporter listening on 192.168.10.1:9100 only, remote syslog destination.
+  TrueNAS 25.10: custom app `node-exporter` (prom/node-exporter:v1.11.0, listens on 192.168.10.33:9100), `syslogservers` in system/advanced.
+  TrueNAS DNS was 192.168.10.51 (dead since AdGuard was removed), now 192.168.10.1.
+- Tower memory counts the ZFS ARC (`node_zfs_arc_size`) as available, otherwise TrueNAS always shows ~90 %. OPNsense exposes no temperature.
 
 ## Tower Control iOS app, added 2026-12-04
 - `ios/TowerControl`: a SwiftUI app wrapping the deployed page in a WKWebView, so the app follows the web UI with no rebuild.
