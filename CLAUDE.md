@@ -8,6 +8,8 @@ anything pushed to master gets deployed. Comments in manifests are in French.
 - `talosnode1` 192.168.10.120: worker, 12 CPU / 32 GB, RTX 4060 (time-sliced x4). Traefik runs here (hostNetwork). NAS workloads are pinned here.
 - `talos-wvd-ehu` 54.38.69.139: OVH remote worker. Longhorn has a disk there too, so 3-replica volumes replicate over the WAN.
 - Storage: Longhorn (`longhorn` SC, 3 replicas). Ingress: Traefik, hosts `*.home.sachaguerin.fr`.
+- DNS: no DNS server in the cluster (AdGuard removed 2026-12-04). The only local DNS is OPNsense Unbound (192.168.10.1):
+  host override `*.home.sachaguerin.fr` → 192.168.10.120 (Traefik). The names are not in public DNS.
 - Talos node patches: `talos/patches/`, applied with `talosctl -n <ip> [-e 192.168.10.121] patch mc --patch @file`.
 
 ## Conventions
