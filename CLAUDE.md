@@ -58,8 +58,9 @@ anything pushed to master gets deployed. Comments in manifests are in French.
   StatefulSets, restart DaemonSets, delete pods, create a Deployment (+ Service if a port) and delete only those created by Tower
   (label `app.kubernetes.io/managed-by: tower`). `kube-system` is read-only. Stop saves replicas in annotation `tower.sachaguerin.fr/replicas`.
   Every action is logged by the sidecar ("tower action …", field `tower_audit`). Self-check: `node apps/tower/api.test.js`.
-  Argo CD self-heal reverts replica changes on Argo-managed workloads unless `argocd-cm` has
-  `resource.customizations.ignoreDifferences.apps_Deployment|apps_StatefulSet` for `.spec.replicas` and the `restartedAt` annotation.
+  `argocd-cm` (live, not in git; patched 2026-12-04) has `resource.customizations.ignoreDifferences.apps_{Deployment,StatefulSet,DaemonSet}`
+  for `.spec.replicas` and the `restartedAt` annotation, so self-heal keeps Tower's stop/scale/restart. A sync from a git change re-applies replicas.
+  If Argo CD is reinstalled, re-apply that patch.
   Secrets are SealedSecrets (`apps/tower/sealed-secret.yaml`, `apps/logging/tower-es-user.sealed.yaml`).
 - Filebeat adds `tower.node` (the k8s node name) to every event, so Talos logs can be filtered by node.
 - The colors follow the dataviz reference palette, dark mode only (slots 1–3, validated all-pairs against #191919). Node colors are fixed per name.
