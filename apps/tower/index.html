@@ -36,7 +36,7 @@
   section > h2 { margin: 0 0 10px; font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--text-secondary); font-weight: 600; display: flex; align-items: center; gap: 10px; }
   .panel { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
   .grid-nodes { display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 14px; }
-  .grid-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 14px; }
+  .grid-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; }
   .grid-2 { display: grid; grid-template-columns: minmax(0, 3fr) minmax(300px, 1.2fr); gap: 14px; }
   @media (max-width: 1100px) { .grid-2 { grid-template-columns: 1fr; } }
 
@@ -49,7 +49,7 @@
   .status i { font-style: normal; font-weight: 700; }
   .s-good { color: var(--good); } .s-warning { color: var(--warning); } .s-serious { color: var(--serious); } .s-critical { color: var(--critical); }
   .meters { display: grid; gap: 7px; }
-  .meter { display: grid; grid-template-columns: 74px 1fr 92px; align-items: center; gap: 10px; }
+  .meter { display: grid; grid-template-columns: 74px 1fr 128px; align-items: center; gap: 10px; }
   .meter label { color: var(--text-secondary); }
   .meter .track { height: 8px; background: var(--surface-2); border-radius: 4px; overflow: hidden; }
   .meter .fill { height: 100%; border-radius: 4px; background: var(--neutral); transition: width .4s; }
@@ -154,9 +154,9 @@
           <button id="pod-bad" aria-pressed="false">Problems only</button>
           <span class="meta">Click a pod to see its logs</span>
         </div>
-        <div class="scroll"><table id="pods"><thead></thead><tbody></tbody></table></div>
+        <div class="scroll" style="max-height:560px"><table id="pods"><thead></thead><tbody></tbody></table></div>
       </div>
-      <div class="panel">
+      <div class="panel" style="max-height:640px; overflow:auto">
         <div class="chart-head"><h3>Firing alerts</h3></div>
         <div id="alerts"></div>
         <div class="chart-head" style="margin-top:14px"><h3>Pod problems</h3></div>
@@ -308,7 +308,7 @@ function volumeChart(host, buckets) {
   const W = 1200, H = 90, L = 44, B = 16, T = 4, n = buckets.length;
   const max = niceMax(Math.max(...buckets.map(b => b.doc_count), 1));
   const bw = (W - L) / n, y = v => T + (1 - v / max) * (H - T - B);
-  const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Log lines over time, errors stacked at the base", preserveAspectRatio: "none", style: "height:90px" });
+  const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Log lines over time, errors stacked at the base", });
   for (const v of [0, max / 2, max]) {
     svg.append(sv("line", { x1: L, x2: W, y1: y(v), y2: y(v), stroke: "var(--grid)" }));
     const tx = sv("text", { x: L - 6, y: y(v) + 3.5, "text-anchor": "end" }); tx.textContent = Math.round(v).toLocaleString(); svg.append(tx);
@@ -403,7 +403,7 @@ async function renderNodes() {
       const memPct = m.gpuMemT[N] ? 100 * m.gpuMem[N] / m.gpuMemT[N] : null;
       [["Util", m.gpuUtil[N], fmtPct(m.gpuUtil[N]), 90, 98], ["VRAM", memPct, `${fmtBytes(m.gpuMem[N])} / ${fmtBytes(m.gpuMemT[N])}`, 85, 95], ["Temp", m.gpuTemp[N], m.gpuTemp[N] == null ? "–" : `${m.gpuTemp[N].toFixed(0)} °C`, 80, 88]]
         .forEach(([l, v, txt, w, c]) => { const lv = level(v, w, c); const fill = el("div", { className: "fill", style: `width:${Math.min(100, v || 0)}%` }); if (lv && lv !== "good") fill.style.background = `var(--${lv})`; const val = el("span", { className: "val" }); if (lv && lv !== "good") val.append(statusEl(lv, txt)); else val.textContent = txt; gm.append(el("div", { className: "meter" }, el("label", { textContent: l }), el("div", { className: "track" }, fill), val)); });
-      gm.append(el("div", { className: "meter" }, el("label", { textContent: "Power" }), el("span"), el("span", { className: "val", textContent: m.gpuPow[N] == null ? "–" : `${m.gpuPow[N].toFixed(0)} W` })));
+      if (m.gpuPow[N] != null) gm.append(el("div", { className: "meter" }, el("label", { textContent: "Power" }), el("span"), el("span", { className: "val", textContent: `${m.gpuPow[N].toFixed(0)} W` })));
       card.append(g);
     }
     host.append(card);
@@ -488,7 +488,8 @@ function renderPods() {
   if (!rows.length) tbody.append(el("tr", {}, el("td", { colSpan: 7, className: "empty", textContent: "No pods match" })));
 }
 function renderProblems() {
-  const host = $("#problems"), bad = state.pods.filter(p => p.problem);
+  const rank = p => p.reason ? 0 : p.problem === "NotReady" ? 1 : p.recent ? 2 : p.phase === "Pending" ? 3 : 4;
+  const host = $("#problems"), bad = state.pods.filter(p => p.problem).sort((a, b) => rank(a) - rank(b));
   host.replaceChildren(...(bad.length ? bad.slice(0, 12).map(p => {
     const d = el("div", { className: `alert ${p.reason || p.phase !== "Running" ? "critical" : "warning"}`, style: "cursor:pointer" },
       el("div", { className: "name" }, statusEl(p.reason || p.phase !== "Running" ? "critical" : "warning", p.problem)),
@@ -506,6 +507,10 @@ function showPodLogs(p) {
 }
 
 /* ---------- alerts ---------- */
+function alertTarget(l) {
+  const exporter = l.container === "kube-state-metrics"; // its own pod/instance labels are not the subject
+  return l.persistentvolumeclaim || l.deployment || l.statefulset || l.daemonset || l.job_name || l.cronjob || (!exporter && l.pod) || l.node || (!exporter && l.instance) || "";
+}
 async function loadAlerts() {
   const r = await fetch("api/prom/alerts"); if (!r.ok) throw new Error(`alerts ${r.status}`);
   const alerts = (await r.json()).data.alerts.filter(a => a.state === "firing" && !["Watchdog", "InfoInhibitor"].includes(a.labels.alertname));
@@ -513,7 +518,7 @@ async function loadAlerts() {
   host.replaceChildren(...(alerts.length ? alerts.map(a => {
     const sev = a.labels.severity === "critical" ? "critical" : "warning";
     return el("div", { className: `alert ${sev}` }, el("div", { className: "name" }, statusEl(sev, a.labels.alertname)),
-      el("p", { textContent: [a.labels.namespace, a.labels.pod || a.labels.instance || a.labels.node].filter(Boolean).join(" · ") }),
+      el("p", { textContent: [a.labels.namespace, alertTarget(a.labels)].filter(Boolean).join(" · ") }),
       el("p", { textContent: a.annotations.summary || a.annotations.description || "" }));
   }) : [el("div", { className: "empty" }, statusEl("good", "No alert firing"))]));
   return alerts;

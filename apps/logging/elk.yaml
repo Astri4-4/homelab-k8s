@@ -134,6 +134,8 @@ spec:
         tags: [talos, talos-service]
         processors: &talos_json
           - decode_json_fields: { fields: [message], target: talos }
+          # auditd (refus SELinux AVC en boucle) = ~85 % du volume : remplirait le disque ES en quelques jours
+          - drop_event.when.equals: { talos.talos-service: auditd }
           - drop_fields: { fields: [message], ignore_missing: true }
           - rename:
               fields: [{ from: talos.msg, to: message }]
