@@ -34,13 +34,16 @@ anything pushed to master gets deployed. Comments in manifests are in French.
 - **Talos logs**: `talos/patches/logging.yaml` sends service logs to tcp 127.0.0.1:12345 and kernel logs to :12346.
   Filebeat (hostNetwork) receives them, tagged `talos`; fields are under `talos.*`. Applied to .121 and .120, not to the OVH node.
 
-## Open items (as of 2026-12-03)
-- Filebeat collection is incomplete: the only container logs carrying k8s metadata come from talosmaster/`elastic-system`,
-  and `agent.name` reads "Talos Master" on every doc. Still to check: the other two Filebeat pods (harvesters, hostname) and the
-  autodiscover `hints.default_config` (errors: "filestream input with ID ... already exists").
-- Not yet confirmed: the `monitoring` app syncing cleanly after commit 98a0363 (operator TLS off), and a Prometheus target health check.
+## Open items (as of 2026-12-04)
+- Verified 2026-12-04: pod logs from all 3 nodes, Talos logs from both home servers, all 12 Prometheus jobs up,
+  hwmon temps, cAdvisor, kube-state-metrics, GPU metrics, the 7 Homelab dashboards, Kibana data view `filebeat-*`.
+- Filebeat gotcha: `parsers: [{container: ~}]` arrives as `[null]` (the null value is dropped) and every input is rejected.
+  Use `container: { stream: all }`.
+- Logs of the Elasticsearch pod itself aren't collected: an ECK hint adds a JSON parser that clashes with
+  the container parser ("more than one namespace configured accessing 'parsers.0'").
+- auditd on talosmaster is very chatty (~8k docs/min). Drop it in Filebeat if ES fills up.
 - Commit 2ea673f added `--providers.kubernetesingress.ingressendpoint.ip=192.168.10.120` to Traefik. It has **no effect**
   while the chart's `publishedService` is enabled. Pending decision: revert it, or also set
   `providers.kubernetesIngress.publishedService.enabled: false` (this would make every Ingress Healthy in Argo).
 - ES on 3-replica Longhorn includes the OVH disk (synchronous replication over the WAN). Consider a 1-replica StorageClass for ES.
-- Not done: SMART disk metrics, alert routing (Alertmanager has no receivers).
+- Not done: SMART disk metrics, alert routing (Alertmanager has no receivers), Talos logs from the OVH node.
