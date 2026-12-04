@@ -59,8 +59,13 @@ anything pushed to master gets deployed. Comments in manifests are in French.
   (label `app.kubernetes.io/managed-by: tower`). `kube-system` is read-only. Stop saves replicas in annotation `tower.sachaguerin.fr/replicas`.
   Every action is logged by the sidecar ("tower action …", field `tower_audit`). Self-check: `node apps/tower/api.test.js`.
   `argocd-cm` (live, not in git; patched 2026-12-04) has `resource.customizations.ignoreDifferences.apps_{Deployment,StatefulSet,DaemonSet}`
-  for `.spec.replicas` and the `restartedAt` annotation, so self-heal keeps Tower's stop/scale/restart. A sync from a git change re-applies replicas.
-  If Argo CD is reinstalled, re-apply that patch.
+  for `.spec.replicas`, the `restartedAt` annotation and `.spec.template.spec.nodeSelector."kubernetes.io/hostname"` (not DaemonSet), so self-heal
+  keeps Tower's stop/scale/restart/move. A sync from a git change re-applies replicas and the git node. If Argo CD is reinstalled, re-apply that patch.
+- Pod detail (click a pod anywhere): node, IPs, controller, containers with ports and requests, Services with Ingress URLs, volumes with PVC
+  (size, class, access, status), events. `GET /api/tower/pods/<ns>/<name>`. Move: `POST …/move {node}` pins the pod's Deployment/StatefulSet
+  with nodeSelector `kubernetes.io/hostname` (all its replicas). Refused for DaemonSets, bare pods, hostPath volumes, required node affinity;
+  nodes lacking a nodeSelector label or an extended resource (GPU), not Ready or cordoned are greyed out. A Deployment with a RWO PVC and a
+  RollingUpdate strategy is scaled to 0, moved, then scaled back (otherwise the new pod waits forever for the volume).
   Secrets are SealedSecrets (`apps/tower/sealed-secret.yaml`, `apps/logging/tower-es-user.sealed.yaml`).
 - Filebeat adds `tower.node` (the k8s node name) to every event, so Talos logs can be filtered by node.
 - The colors follow the dataviz reference palette, dark mode only (slots 1–3, validated all-pairs against #191919). Node colors are fixed per name.
