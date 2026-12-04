@@ -39,6 +39,7 @@ jobs:
             MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build | tail -40
           test -d build/Release-iphoneos/TowerControl.app
+          test -d build/Release-iphoneos/TowerControl.app/PlugIns/TowerWidgets.appex
 
       - name: Package IPA
         working-directory: ios/TowerControl

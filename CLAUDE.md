@@ -64,6 +64,12 @@ anything pushed to master gets deployed. Comments in manifests are in French.
 - SideStore source: https://raw.githubusercontent.com/Astri4-4/homelab-k8s/master/ios/sidestore-source.json
 - The web UI is responsive (phone breakpoint at 700px; grid items have `min-width: 0` so wide tables don't stretch the page).
 
+- **Widgets** (extension `TowerWidgets`, `ios/TowerControl/Widgets/`, iOS 17+): small (one node: configured, else a node that is down, else the busiest),
+  medium (bars for 3 nodes), large (rings), lock screen rectangular. Configured in the widget itself (long press › Edit widget): Tower URL + the
+  read-only `phonebox-token`. They use the token-gated `/phonebox/api/query` over HTTPS, so no password and no App Group (SideStore-friendly).
+  Refresh ~15 min (iOS budget). Off the LAN they show the last values with the time in orange. `Widgets/TowerData.swift` is Foundation-only:
+  test it on Linux with `docker run --rm -v "$PWD":/src -w /src swift:6.4 bash -c 'swiftc -o /tmp/t Widgets/TowerData.swift Tests/main.swift && /tmp/t'` (from ios/TowerControl).
+
 ## PhoneBox tile, added 2026-12-04
 - `apps/tower/phonebox.html`, served at https://tower.home.sachaguerin.fr/phonebox/?t=<token>: node CPU/RAM/temp rings, plus GPU,
   ready state, pod and alert counts, refreshed every 10 s. Its layout adapts to the tile size (rings, stacked rings, or bars;
