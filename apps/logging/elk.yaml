@@ -156,6 +156,26 @@ spec:
         fields_under_root: true
         processors: &syslog
           - syslog: { field: message, timezone: Europe/Paris }   # RFC 3164 (sans fuseau, heure locale) et 5424
+          # Journal du pare-feu OPNsense (CSV pf) -> champs pour la vue routeur de Tower
+          - script:
+              when.equals: { log.syslog.appname: filterlog }
+              lang: javascript
+              source: |
+                function process(e) {
+                  var f = String(e.Get("message")).trim().split(",");
+                  if (f.length < 9) return;
+                  e.Put("fw.interface", f[4]); e.Put("fw.reason", f[5]); e.Put("fw.action", f[6]); e.Put("fw.dir", f[7]);
+                  // IPv4 : proto en 16, src/dst en 18/19, ports en 20/21 ; IPv6 : proto 12, src/dst 15/16, ports 17/18
+                  var v4 = f[8] === "4", o = v4 ? { p: 16, s: 18, d: 19, sp: 20, dp: 21 } : f[8] === "6" ? { p: 12, s: 15, d: 16, sp: 17, dp: 18 } : null;
+                  if (!o || f.length <= o.d) return;
+                  e.Put("network.type", v4 ? "ipv4" : "ipv6"); e.Put("network.transport", f[o.p]);
+                  e.Put("source.ip", f[o.s]); e.Put("destination.ip", f[o.d]);
+                  if (f[o.p] === "tcp" || f[o.p] === "udp") {
+                    var sp = parseInt(f[o.sp], 10), dp = parseInt(f[o.dp], 10);
+                    if (sp >= 0) e.Put("source.port", sp);
+                    if (dp >= 0) e.Put("destination.port", dp);
+                  }
+                }
       - type: udp
         id: syslog-truenas
         host: 0.0.0.0:5515
