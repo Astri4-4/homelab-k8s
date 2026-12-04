@@ -119,14 +119,14 @@
   .d-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); gap: 14px; }
   [hidden] { display: none !important; }
   .d-kind { display: grid; gap: 14px; } .d-kind:empty { display: none; }
-  .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(170px, 100%), 1fr)); gap: 10px 18px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(140px, 100%), 1fr)); gap: 10px 18px; }
   .tiles small { display: block; color: var(--text-secondary); font-size: 11px; } .tiles b { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
   .d-hw { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(520px, 100%), 1fr)); gap: 14px; }
   .d-logs .logs { max-height: 420px; }
   .err-src { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 10px; }
   .d-hw .panel, .d-body > .panel { overflow-x: auto; }
   /* grid items default to min-width:auto, so a wide table would stretch the whole page */
-  main > *, .grid-2 > *, .grid-nodes > *, .grid-charts > *, .d-charts > *, .d-hw > *, .d-body > * { min-width: 0; }
+  main > *, .grid-2 > *, .grid-nodes > *, .grid-charts > *, .d-charts > *, .d-hw > *, .d-body > *, .d-kind > * { min-width: 0; }
   main, .d-body { padding-bottom: calc(40px + env(safe-area-inset-bottom)); }
   header, .d-head { padding-top: max(12px, env(safe-area-inset-top)); }
 
@@ -1059,10 +1059,10 @@ async function renderRouter(n, I) {
   const fwPanel = (key, title) => { let p = fwg.querySelector(`[data-kp="${key}"]`); if (!p) { p = el("div", { className: "panel" }); p.dataset.kp = key; fwg.append(p); } p.replaceChildren(el("h3", { className: "sec", textContent: title })); return p; };
   if (fw.error) { fwPanel("fw-err", "Firewall").append(el("div", { className: "err-banner", textContent: `Cannot query Elasticsearch: ${fw.error}` })); return; }
   const blk = fw.aggregations.blk, t1 = el("table"), t2 = el("table");
-  fwPanel("fw-src", `Top blocked sources · ${state.win}`).append(t1);
+  fwPanel("fw-src", `Top blocked sources · ${state.win}`).append(el("div", { className: "scroll" }, t1));
   table(t1, [["Source"], ["Interface"], ["Blocks", "num"], ["Last seen", "num"]],
     blk.src.buckets.map(b => [b.key, ifName(b.ifc.buckets[0]?.key || "–"), b.doc_count.toLocaleString(), fmtTime(b.last.value, true)]), "Nothing blocked in this window");
-  fwPanel("fw-port", `Top blocked destination ports · ${state.win}`).append(t2);
+  fwPanel("fw-port", `Top blocked destination ports · ${state.win}`).append(el("div", { className: "scroll" }, t2));
   table(t2, [["Port"], ["Protocol"], ["Blocks", "num"]],
     blk.port.buckets.map(b => [String(b.key), b.proto.buckets.map(x => x.key).join(", "), b.doc_count.toLocaleString()]), "No blocked TCP/UDP traffic in this window");
 }
@@ -1096,7 +1096,7 @@ async function renderNas(n, I) {
     ["NFS", `${(one(r.nfsOps) ?? 0).toFixed(1)} ops/s · ${fmtRate((one(r.nfsR) ?? 0) + (one(r.nfsW) ?? 0))}`],
     ["Hottest disk", isFinite(hot) ? `${hot.toFixed(0)} °C` : "–", isFinite(hot) ? level(hot, 45, 55) : null]]);
 
-  const pt = el("table"); kindPanel("nas-pools", "Pools").append(pt);
+  const pt = el("table"); kindPanel("nas-pools", "Pools").append(el("div", { className: "scroll" }, pt));
   table(pt, [["Pool"], ["Health"], ["Used", "num"], ["Free", "num"], ["Size", "num"], ["Use", "num"]],
     pools.map(p => { const size = (used[p] ?? 0) + (free[p] ?? 0), u = size ? 100 * used[p] / size : null;
       return [p, statusTd(st[p] === "online" ? "good" : "critical", st[p]), fmtBytes(used[p]), fmtBytes(free[p]), fmtBytes(size), numTd(fmtPct(u), level(u, 80, 90) === "good" ? null : level(u, 80, 90))]; }), "No ZFS pools");
