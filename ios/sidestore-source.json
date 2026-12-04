@@ -18,20 +18,20 @@
       "category": "utilities",
       "versions": [
         {
-          "version": "1.0.2",
-          "buildVersion": "2",
-          "date": "2026-12-04T06:51:11Z",
-          "localizedDescription": "Build 2",
-          "downloadURL": "https://github.com/Astri4-4/homelab-k8s/releases/download/tower-ios-v1.0.2/TowerControl.ipa",
-          "size": 1084146,
+          "version": "1.0.3",
+          "buildVersion": "3",
+          "date": "2026-12-04T15:33:01Z",
+          "localizedDescription": "Build 3",
+          "downloadURL": "https://github.com/Astri4-4/homelab-k8s/releases/download/tower-ios-v1.0.3/TowerControl.ipa",
+          "size": 1084561,
           "minOSVersion": "16.0"
         }
       ],
-      "version": "1.0.2",
-      "versionDate": "2026-12-04T06:51:11Z",
-      "versionDescription": "Build 2",
-      "downloadURL": "https://github.com/Astri4-4/homelab-k8s/releases/download/tower-ios-v1.0.2/TowerControl.ipa",
-      "size": 1084146,
+      "version": "1.0.3",
+      "versionDate": "2026-12-04T15:33:01Z",
+      "versionDescription": "Build 3",
+      "downloadURL": "https://github.com/Astri4-4/homelab-k8s/releases/download/tower-ios-v1.0.3/TowerControl.ipa",
+      "size": 1084561,
       "appPermissions": {
         "entitlements": [],
         "privacy": {
