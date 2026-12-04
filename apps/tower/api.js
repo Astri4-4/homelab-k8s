@@ -173,7 +173,7 @@ async function whoami(req) {
     const k = crypto.createHash("sha256").update(h).digest("hex"), c = basicCache.get(k);
     if (c && c.until > Date.now()) return c.who;
     const [user, ...rest] = Buffer.from(h.slice(6), "base64").toString().split(":");
-    const who = await authenticate(user, rest.join(":"));
+    const auth = await authenticate(user, rest.join(":")), who = auth && { ...auth, viaBasic: true };
     if (who) basicCache.set(k, { who, until: Date.now() + 6e4 });
     return who;
   }
@@ -201,7 +201,14 @@ const seg = s => { if (!DNS_RE.test(s) && !/^[a-z0-9][a-z0-9.-]{0,252}$/.test(s)
 async function route(req, res) {
   const url = new URL(req.url, "http://x"), p = url.pathname, m = req.method;
   // nginx auth_request
-  if (p === "/auth/check") { const who = await whoami(req); return who ? send(res, 200, {}, { "X-Tower-User": who.user }) : send(res, 401, { error: "Not signed in" }); }
+  if (p === "/auth/check") {
+    const who = await whoami(req);
+    if (!who) return send(res, 401, { error: "Not signed in" });
+    // Basic credentials (the iOS app sends its saved account with the first page load): hand out a session
+    // cookie, so the page's own fetches are signed in too. nginx forwards it only on "/".
+    const extra = who.viaBasic ? { "Set-Cookie": sessionCookie((await loadStore()).sessionKey, who.user, req) } : {};
+    return send(res, 200, {}, { "X-Tower-User": who.user, ...extra });
+  }
   // les requêtes qui écrivent exigent un en-tête custom (CSRF : impossible depuis un formulaire d'un autre site)
   if (m !== "GET" && req.headers["x-tower-request"] !== "1") return send(res, 403, { error: "Missing X-Tower-Request header" });
 
@@ -230,7 +237,7 @@ async function route(req, res) {
   const parts = p.slice("/api/tower/".length).split("/").filter(Boolean);
   const admin = () => { if (who.role !== "admin") throw Object.assign(new Error("Admin only"), { status: 403 }); };
 
-  if (parts[0] === "me" && m === "GET") return send(res, 200, who);
+  if (parts[0] === "me" && m === "GET") return send(res, 200, { user: who.user, role: who.role });
   if (parts[0] === "password" && m === "POST") {
     if (who.user === "admin") return send(res, 400, { error: "The admin password lives in the tower-auth secret" });
     const b = await readBody(req);

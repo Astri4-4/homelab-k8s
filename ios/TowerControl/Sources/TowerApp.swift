@@ -18,7 +18,7 @@ final class Settings: ObservableObject {
     @AppStorage("username") var username = "admin"
     @Published var password: String = Keychain.read() ?? ""
 
-    var isComplete: Bool { url != nil && !username.isEmpty && !password.isEmpty }
+    var isComplete: Bool { url != nil }   // the account is optional: the page has its own sign-in
     var url: URL? {
         guard let u = URL(string: serverURL.trimmingCharacters(in: .whitespaces)), let s = u.scheme, ["http", "https"].contains(s), u.host != nil else { return nil }
         return u
@@ -127,8 +127,8 @@ struct SettingsView: View {
             Section {
                 TextField("Username", text: $user).textInputAutocapitalization(.never).autocorrectionDisabled()
                 SecureField("Password", text: $password)
-            } header: { Text("Login") } footer: {
-                Text("Password: kubectl -n logging get secret tower-auth -o jsonpath='{.data.ui-password}' | base64 -d")
+            } header: { Text("Account (optional)") } footer: {
+                Text("Your Tower account, used to sign in automatically. Leave empty to sign in on the page. Create an account on the page with an invitation code.")
             }
             Section {
                 Button(firstRun ? "Connect" : "Save") {
@@ -137,7 +137,7 @@ struct SettingsView: View {
                     settings.savePassword(password)
                     onSave()
                 }
-                .disabled(URL(string: url)?.host == nil || user.isEmpty || password.isEmpty)
+                .disabled(URL(string: url)?.host == nil)
             }
         }
         .navigationTitle(firstRun ? "Tower Control" : "Settings")
@@ -199,7 +199,14 @@ struct TowerWebView: UIViewRepresentable {
             loadedURL = parent.url
             authAttempts = 0
             setState(loading: true, error: nil)
-            view.load(URLRequest(url: parent.url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15))
+            var request = URLRequest(url: parent.url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+            // Send the saved account up front: Tower answers with a session cookie and skips its sign-in page.
+            // Without a saved password (or if it is wrong) the page shows its own sign-in form.
+            let user = parent.settings.username, password = parent.settings.password
+            if !user.isEmpty, !password.isEmpty, let token = "\(user):\(password)".data(using: .utf8)?.base64EncodedString() {
+                request.setValue("Basic \(token)", forHTTPHeaderField: "Authorization")
+            }
+            view.load(request)
         }
 
         @objc func pullToRefresh(_ sender: UIRefreshControl) {

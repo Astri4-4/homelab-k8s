@@ -31,6 +31,9 @@ server {
 
     location = / {
         error_page 401 = @login;
+        # session ouverte par des identifiants Basic (app iOS) : on transmet le cookie posé par le sidecar
+        auth_request_set $tower_cookie $upstream_http_set_cookie;
+        add_header Set-Cookie $tower_cookie;
         add_header Cache-Control "no-cache";
         try_files /index.html =404;
     }
