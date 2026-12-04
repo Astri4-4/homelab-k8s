@@ -61,7 +61,7 @@ anything pushed to master gets deployed. Comments in manifests are in French.
   has no MemAvailable/hwmon: Tower uses `MEM_*`/`TEMP_MAX` fallbacks. Their disk meter shows the fullest ZFS/UFS filesystem, not pool usage.
   OPNsense: plugin os-node_exporter (listen on LAN). TrueNAS: custom app `prom/node-exporter` (host network + pid, `/:/host:ro,rslave`, `--path.rootfs=/host`).
 - Logs: Filebeat UDP syslog inputs on every node (hostNetwork). Devices send to 192.168.10.120: OPNsense → udp 5514, TrueNAS → udp 5515.
-  The port sets `tower.node` (the global add_fields skips events that already have it). Tag `syslog`; app name is in `process.name`.
+  The port sets `tower.node` (the global add_fields skips events that already have it). Tag `syslog`; app name is in `log.syslog.appname`.
 
 ## Tower Control iOS app, added 2026-12-04
 - `ios/TowerControl`: a SwiftUI app wrapping the deployed page in a WKWebView, so the app follows the web UI with no rebuild.

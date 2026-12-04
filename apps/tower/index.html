@@ -671,7 +671,7 @@ async function loadLogs() {
     const winS = WIN_S[state.win], interval = `${Math.max(10, Math.round(winS / 90))}s`;
     const res = await es({
       size: 300, track_total_hits: true, sort: [{ "@timestamp": "desc" }],
-      _source: ["@timestamp", "message", "kubernetes.namespace", "kubernetes.pod.name", "kubernetes.container.name", "kubernetes.node.name", "tower.node", "tags", "talos", "log.level", "agent.name", "process.name", "log.syslog.severity.code"],
+      _source: ["@timestamp", "message", "kubernetes.namespace", "kubernetes.pod.name", "kubernetes.container.name", "kubernetes.node.name", "tower.node", "tags", "talos", "log.level", "agent.name", "log.syslog.appname", "log.syslog.severity.code"],
       query: { bool: { filter: logFilters() } },
       aggs: {
         vol: { date_histogram: { field: "@timestamp", fixed_interval: interval, min_doc_count: 0, extended_bounds: { min: `now-${state.win}`, max: "now" } }, aggs: { err: { filter: ERROR_Q } } },
@@ -698,7 +698,7 @@ function logRow(h, open) {
   const isTalos = (s.tags || []).includes("talos");
   const node = k.node?.name || s.tower?.node || s.agent?.name || "";
   const isSyslog = (s.tags || []).includes("syslog");
-  const src = isTalos ? `talos/${t["talos-service"] || "kernel"}` : isSyslog ? `syslog/${s.process?.name || "-"}` : `${k.namespace}/${k.pod?.name}${k.container?.name ? ` · ${k.container.name}` : ""}`;
+  const src = isTalos ? `talos/${t["talos-service"] || "kernel"}` : isSyslog ? `syslog/${s.log?.syslog?.appname || "-"}` : `${k.namespace}/${k.pod?.name}${k.container?.name ? ` · ${k.container.name}` : ""}`;
   const msg = String(s.message ?? "");
   const lvl = (t["talos-level"] || s.log?.level || "").toLowerCase();
   const isErr = s.log?.syslog?.severity?.code <= 3 || /^(error|fatal|panic|critical)$/.test(lvl) || /\b(error|fatal|panic|exception|failed)\b|level=error/i.test(msg);
@@ -962,9 +962,9 @@ async function loadNodeLogs(name) {
   try {
     const res = await es({
       size: 120, track_total_hits: true, sort: [{ "@timestamp": "desc" }],
-      _source: ["@timestamp", "message", "kubernetes.namespace", "kubernetes.pod.name", "kubernetes.container.name", "kubernetes.node.name", "tower.node", "tags", "talos", "log.level", "agent.name", "process.name", "log.syslog.severity.code"],
+      _source: ["@timestamp", "message", "kubernetes.namespace", "kubernetes.pod.name", "kubernetes.container.name", "kubernetes.node.name", "tower.node", "tags", "talos", "log.level", "agent.name", "log.syslog.appname", "log.syslog.severity.code"],
       query: { bool: { filter: f } },
-      aggs: { err: { filter: ERROR_Q, aggs: { pods: { terms: { field: "kubernetes.pod.name", size: 6 } }, svc: { terms: { field: "talos.talos-service", size: 6 } }, proc: { terms: { field: "process.name", size: 6 } } } } },
+      aggs: { err: { filter: ERROR_Q, aggs: { pods: { terms: { field: "kubernetes.pod.name", size: 6 } }, svc: { terms: { field: "talos.talos-service", size: 6 } }, proc: { terms: { field: "log.syslog.appname", size: 6 } } } } },
     });
     const e = res.aggregations.err, srcs = [...e.pods.buckets.map(b => [b.key, b.doc_count, "pod"]), ...e.svc.buckets.map(b => [`talos/${b.key}`, b.doc_count, "talos"]), ...e.proc.buckets.map(b => [`syslog/${b.key}`, b.doc_count, "syslog"])].sort((a, b) => b[1] - a[1]).slice(0, 8);
     const box = $("#d-errsrc");
