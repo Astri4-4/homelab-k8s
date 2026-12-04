@@ -38,6 +38,10 @@ anything pushed to master gets deployed. Comments in manifests are in French.
 - http://tower.home.sachaguerin.fr: one page that aggregates node hardware (CPU/RAM/disk/temps/net/GPU), 1h–24h trends,
   a pod table (CPU, memory, restarts, problems), firing alerts, and a live log tail with filters plus a volume histogram.
   Clicking a pod jumps to its logs.
+- Node detail drawer: click a node card, or a node name in the pod table (deep link `#node=<name>`, Esc closes). It shows machine/BIOS/OS facts,
+  node conditions, capacity (real usage vs pod requests vs allocatable), per-node trends (CPU by mode, memory, network, disk I/O, top 6 sensors, GPU),
+  the pods on that node with their requests, physical disks (Longhorn iSCSI volumes summarized), filesystems, active NICs, sensors with critical
+  thresholds, and that node's logs with its noisiest error sources. The tower's nginx access log is off, because its own polling flooded the log views.
 - Code: `apps/tower/index.html` (vanilla JS/SVG, no build step) + `default.conf.template` (nginx). Kustomize `configMapGenerator`
   is used so that any page change redeploys the pod. Argo app `tower`, deployed in ns `logging` (needed to mount the ECK CA `logs-es-http-certs-public`).
 - nginx proxies only whitelisted read paths: `/api/prom/{query,query_range,alerts}` (GET) and `/api/es/search` (POST,
