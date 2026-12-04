@@ -937,7 +937,7 @@ async function openPod(ns, name) {
   const tbl = (cols, rows, empty) => { const t = el("table"); table(t, cols, rows, empty); return el("div", { className: "tw" }, t); };
   const nodeBtn = el("button", { className: "linkish", textContent: p.node || "not scheduled", title: "Node details" });
   nodeBtn.onclick = () => { d.close(); if (p.node) openNode(p.node); };
-  const o = p.owner, kindName = o ? `${o.kind.replace(/s$/, "")} ${o.name}` : "";
+  const o = p.owner, kindName = o ? `${KIND_LABEL[o.kind] || o.kind} ${o.name}` : "";
   const info = [["Status", statusEl(p.phase === "Running" && p.containers.every(c => c.ready) ? "good" : p.phase === "Pending" || p.phase === "Running" ? "warning" : "critical", p.phase)],
     ["Node", nodeBtn], ["Pod IP", p.hostNetwork ? `${p.ip} (host network)` : p.ip], ["Node IP", p.hostIP], ["Started", p.started ? `${fmtTime(p.started, true)} (${fmtAge(p.started)} ago)` : "–"],
     ["Controller", o ? `${kindName}${o.desired != null ? ` · ${o.ready ?? 0}/${o.desired} ready` : ""}` : "none"],
