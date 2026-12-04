@@ -58,7 +58,7 @@ anything pushed to master gets deployed. Comments in manifests are in French.
 ## Appliances in Tower (OPNsense 192.168.10.1, TrueNAS SCALE 192.168.10.33), added 2026-12-04
 - Metrics: Prometheus job `appliances` (`additionalScrapeConfigs` in `monitoring.yaml`) scrapes node_exporter on :9100, label
   `appliance` = name shown in Tower. Tower lists them after the k8s nodes (status from `up`, no pods/kubelet). FreeBSD node_exporter
-  has no MemAvailable/hwmon: Tower uses `MEM_*`/`TEMP_MAX` fallbacks. Their disk meter shows the fullest ZFS/UFS filesystem, not pool usage.
+  has no MemAvailable/hwmon: Tower uses `MEM_*`/`TEMP_MAX` fallbacks. The NAS card shows data-pool usage; the router card has no disk meter.
   OPNsense: plugin os-node_exporter (listen on LAN). TrueNAS: custom app `prom/node-exporter` (host network + pid, `/:/host:ro,rslave`, `--path.rootfs=/host`).
 - Logs: Filebeat UDP syslog inputs on every node (hostNetwork). Devices send to 192.168.10.120: OPNsense → udp 5514, TrueNAS → udp 5515.
   The port sets `tower.node` (the global add_fields skips events that already have it). Tag `syslog`; app name is in `log.syslog.appname`.
