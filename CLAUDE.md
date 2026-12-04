@@ -34,6 +34,21 @@ anything pushed to master gets deployed. Comments in manifests are in French.
 - **Talos logs**: `talos/patches/logging.yaml` sends service logs to tcp 127.0.0.1:12345 and kernel logs to :12346.
   Filebeat (hostNetwork) receives them, tagged `talos`; fields are under `talos.*`. Applied to .121 and .120, not to the OVH node.
 
+## Tower Control (custom UI), added 2026-12-04
+- http://tower.home.sachaguerin.fr: one page that aggregates node hardware (CPU/RAM/disk/temps/net/GPU), 1h–24h trends,
+  a pod table (CPU, memory, restarts, problems), firing alerts, and a live log tail with filters plus a volume histogram.
+  Clicking a pod jumps to its logs.
+- Code: `apps/tower/index.html` (vanilla JS/SVG, no build step) + `default.conf.template` (nginx). Kustomize `configMapGenerator`
+  is used so that any page change redeploys the pod. Argo app `tower`, deployed in ns `logging` (needed to mount the ECK CA `logs-es-http-certs-public`).
+- nginx proxies only whitelisted read paths: `/api/prom/{query,query_range,alerts}` (GET) and `/api/es/search` (POST,
+  fixed to `filebeat-*/_search`). ES access uses the `tower` user (file realm, role `tower_reader` = read on filebeat-*).
+- UI login: user `admin`, password: `kubectl -n logging get secret tower-auth -o jsonpath='{.data.ui-password}' | base64 -d`.
+  Secrets are SealedSecrets (`apps/tower/sealed-secret.yaml`, `apps/logging/tower-es-user.sealed.yaml`).
+- Filebeat adds `tower.node` (the k8s node name) to every event, so Talos logs can be filtered by node.
+- The colors follow the dataviz reference palette, dark mode only (slots 1–3, validated all-pairs against #191919). Node colors are fixed per name.
+- Local preview: a small Node proxy that serves the working-copy index.html and forwards `/api/*` to Traefik with basic auth;
+  screenshot with `~/.cache/ms-playwright/chromium_headless_shell-1155/chrome-linux/headless_shell --screenshot`.
+
 ## Open items (as of 2026-12-04)
 - Verified 2026-12-04: pod logs from all 3 nodes, Talos logs from both home servers, all 12 Prometheus jobs up,
   hwmon temps, cAdvisor, kube-state-metrics, GPU metrics, the 7 Homelab dashboards, Kibana data view `filebeat-*`.
@@ -41,7 +56,7 @@ anything pushed to master gets deployed. Comments in manifests are in French.
   Use `container: { stream: all }`.
 - Logs of the Elasticsearch pod itself aren't collected: an ECK hint adds a JSON parser that clashes with
   the container parser ("more than one namespace configured accessing 'parsers.0'").
-- auditd on talosmaster is very chatty (~8k docs/min). Drop it in Filebeat if ES fills up.
+- Talos auditd logs are dropped in Filebeat (SELinux AVC denials for Elasticsearch writes, ~85 % of volume). Remove the drop_event to get them back.
 - Commit 2ea673f added `--providers.kubernetesingress.ingressendpoint.ip=192.168.10.120` to Traefik. It has **no effect**
   while the chart's `publishedService` is enabled. Pending decision: revert it, or also set
   `providers.kubernetesIngress.publishedService.enabled: false` (this would make every Ingress Healthy in Argo).
