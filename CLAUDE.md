@@ -55,6 +55,14 @@ anything pushed to master gets deployed. Comments in manifests are in French.
 - Local preview: a small Node proxy that serves the working-copy index.html and forwards `/api/*` to Traefik with basic auth;
   screenshot with `~/.cache/ms-playwright/chromium_headless_shell-1155/chrome-linux/headless_shell --screenshot`.
 
+## Appliances in Tower (OPNsense 192.168.10.1, TrueNAS SCALE 192.168.10.33), added 2026-12-04
+- Metrics: Prometheus job `appliances` (`additionalScrapeConfigs` in `monitoring.yaml`) scrapes node_exporter on :9100, label
+  `appliance` = name shown in Tower. Tower lists them after the k8s nodes (status from `up`, no pods/kubelet). FreeBSD node_exporter
+  has no MemAvailable/hwmon: Tower uses `MEM_*`/`TEMP_MAX` fallbacks. Their disk meter shows the fullest ZFS/UFS filesystem, not pool usage.
+  OPNsense: plugin os-node_exporter (listen on LAN). TrueNAS: custom app `prom/node-exporter` (host network + pid, `/:/host:ro,rslave`, `--path.rootfs=/host`).
+- Logs: Filebeat UDP syslog inputs on every node (hostNetwork). Devices send to 192.168.10.120: OPNsense → udp 5514, TrueNAS → udp 5515.
+  The port sets `tower.node` (the global add_fields skips events that already have it). Tag `syslog`; app name is in `process.name`.
+
 ## Tower Control iOS app, added 2026-12-04
 - `ios/TowerControl`: a SwiftUI app wrapping the deployed page in a WKWebView, so the app follows the web UI with no rebuild.
   It holds the URL and user in UserDefaults and the basic-auth password in the Keychain, and has pull-to-refresh, an offline/retry screen,

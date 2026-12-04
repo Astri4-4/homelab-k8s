@@ -88,6 +88,15 @@ spec:
               retention: 15d
               serviceMonitorSelectorNilUsesHelmValues: false
               podMonitorSelectorNilUsesHelmValues: false
+              # Équipements hors cluster (node_exporter :9100), affichés comme des nœuds dans Tower Control.
+              # Label "appliance" = nom affiché ("name" entrerait en conflit avec des métriques systemd).
+              additionalScrapeConfigs:
+                - job_name: appliances
+                  static_configs:
+                    - targets: [192.168.10.1:9100]
+                      labels: { appliance: opnsense, desc: OPNsense firewall }
+                    - targets: [192.168.10.33:9100]
+                      labels: { appliance: truenas, desc: TrueNAS SCALE NAS }
               storageSpec:
                 volumeClaimTemplate:
                   spec:

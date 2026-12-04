@@ -146,9 +146,27 @@ spec:
         host: 127.0.0.1:12346
         tags: [talos, talos-kernel]
         processors: *talos_json
+      # Syslog distant des équipements hors cluster, envoyé à talosnode1 (192.168.10.120).
+      # Un port par équipement : tower.node vient du port, pas du hostname déclaré dans le message.
+      - type: udp
+        id: syslog-opnsense
+        host: 0.0.0.0:5514
+        tags: [syslog, opnsense]
+        fields: { tower: { node: opnsense } }
+        fields_under_root: true
+        processors: &syslog
+          - syslog: { field: message }   # RFC 3164 et 5424 (auto)
+      - type: udp
+        id: syslog-truenas
+        host: 0.0.0.0:5515
+        tags: [syslog, truenas]
+        fields: { tower: { node: truenas } }
+        fields_under_root: true
+        processors: *syslog
     processors:
       - add_host_metadata: {}
       - add_fields:   # nom du nœud k8s aussi pour les logs Talos (filtre "node" de Tower Control)
+          when: { not: { has_fields: [tower.node] } }   # ne pas écraser celui du syslog
           target: tower
           fields: { node: "${NODE_NAME}" }
     setup.ilm.policy_file: /usr/share/filebeat/ilm/policy.json
