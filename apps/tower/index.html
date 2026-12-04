@@ -118,6 +118,25 @@
   .two-bars .fill.req { background: #4b4b4b; }
   .d-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); gap: 14px; }
   [hidden] { display: none !important; }
+  .user-btn { display: flex; align-items: center; gap: 6px; }
+  .actions { display: flex; gap: 6px; flex-wrap: nowrap; justify-content: flex-end; }
+  .actions button, button.small { padding: 3px 8px; font-size: 12px; }
+  button.danger { border-color: #5a2525; color: #ff8a8a; } button.danger:hover { background: #3a1818; }
+  button.primary { background: var(--series-1); border-color: var(--series-1); color: #fff; font-weight: 600; }
+  button:disabled { opacity: .5; cursor: progress; }
+  .tag { display: inline-block; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border); font-size: 11px; color: var(--text-secondary); white-space: nowrap; }
+  .tag.argo { border-color: #6b4a08; color: var(--series-4); } .tag.tower { border-color: #1b3b5e; color: var(--series-1); }
+  dialog { background: var(--surface-1); color: var(--text-primary); border: 1px solid var(--border); border-radius: 12px; padding: 20px; width: min(520px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow: auto; }
+  dialog::backdrop { background: rgba(0,0,0,.6); }
+  dialog h2 { margin: 0 0 12px; font-size: 16px; }
+  dialog label { display: block; margin: 10px 0 4px; color: var(--text-secondary); font-size: 12px; }
+  dialog input, dialog select, dialog textarea { width: 100%; }
+  dialog textarea { font: 12px var(--mono); color: var(--text-primary); background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; min-height: 70px; }
+  dialog .row { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
+  dialog .btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+  dialog .err { color: var(--critical); min-height: 1.2em; margin-top: 8px; }
+  .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); z-index: 40; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 9px 14px; box-shadow: 0 8px 30px rgba(0,0,0,.5); max-width: calc(100vw - 24px); }
+  .toast.bad { border-color: var(--critical); }
   .d-kind { display: grid; gap: 14px; } .d-kind:empty { display: none; }
   .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(140px, 100%), 1fr)); gap: 10px 18px; }
   .tiles small { display: block; color: var(--text-secondary); font-size: 11px; } .tiles b { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -194,6 +213,7 @@
     <a href="http://headlamp.home.sachaguerin.fr" target="_blank" rel="noopener">Headlamp</a>
   </nav>
   <span class="meta" id="updated">loading…</span>
+  <button class="user-btn" id="user-btn" aria-haspopup="dialog" title="Account"><span aria-hidden="true">●</span><span id="user-name">…</span></button>
 </header>
 
 <main>
@@ -231,6 +251,21 @@
         <div class="chart-head" style="margin-top:14px"><h3>Pod problems</h3></div>
         <div id="problems"></div>
       </div>
+    </div>
+  </section>
+
+  <section aria-labelledby="h-wl">
+    <h2 id="h-wl">Workloads <span class="meta" id="wl-count"></span></h2>
+    <div class="panel">
+      <div class="toolbar">
+        <input type="search" id="wl-q" placeholder="Filter workloads…" aria-label="Filter workloads">
+        <select id="wl-ns" aria-label="Namespace"><option value="">All namespaces</option></select>
+        <button id="wl-stopped" aria-pressed="false">Stopped only</button>
+        <span class="spacer"></span>
+        <button class="primary" id="wl-new">+ New deployment</button>
+      </div>
+      <div class="scroll" style="max-height:560px"><table id="wl"></table></div>
+      <div class="meta" style="margin-top:8px">Stop scales to 0 and remembers the replica count for Start. Restart rolls the pods. Argo CD ignores replica counts and restarts, so they stick; a change in git to that app re-applies its replicas.</div>
     </div>
   </section>
 
@@ -284,6 +319,45 @@
   </div>
 </aside>
 
+<dialog id="dlg-new" aria-labelledby="dlg-new-t">
+  <form method="dialog" id="new-form">
+    <h2 id="dlg-new-t">New deployment</h2>
+    <div class="row">
+      <div><label for="n-name">Name</label><input id="n-name" required pattern="[a-z0-9]([-a-z0-9]*[a-z0-9])?" maxlength="50" autocapitalize="none" spellcheck="false"></div>
+      <div><label for="n-ns">Namespace</label><select id="n-ns" required></select></div>
+    </div>
+    <label for="n-image">Image</label><input id="n-image" required placeholder="nginx:1.29-alpine" autocapitalize="none" spellcheck="false">
+    <div class="row">
+      <div><label for="n-rep">Replicas</label><input id="n-rep" type="number" min="0" max="10" value="1"></div>
+      <div><label for="n-port">Container port (adds a Service)</label><input id="n-port" type="number" min="1" max="65535" placeholder="optional"></div>
+    </div>
+    <label for="n-env">Environment (KEY=value, one per line)</label><textarea id="n-env" spellcheck="false"></textarea>
+    <div class="meta">Created outside git: it is not managed by Argo CD. Delete it from this table.</div>
+    <div class="err" id="n-err" role="alert"></div>
+    <div class="btns"><button class="primary" id="n-go" value="ok" style="order:2">Create</button><button value="cancel" formnovalidate>Cancel</button></div>
+  </form>
+</dialog>
+
+<dialog id="dlg-acct" aria-labelledby="dlg-acct-t">
+  <h2 id="dlg-acct-t">Account</h2>
+  <div class="meta" id="acct-who"></div>
+  <form id="pw-form">
+    <h3 class="sec" style="margin:16px 0 0">Change password</h3>
+    <label for="pw-cur">Current password</label><input id="pw-cur" type="password" autocomplete="current-password" required>
+    <label for="pw-new">New password (10+ characters)</label><input id="pw-new" type="password" autocomplete="new-password" minlength="10" required>
+    <div class="err" id="pw-err" role="alert"></div>
+    <div class="btns"><button class="primary" type="submit">Change password</button></div>
+  </form>
+  <div id="acct-admin" hidden>
+    <h3 class="sec" style="margin:16px 0 6px">Invitation code</h3>
+    <div class="meta">Anyone with this code can create an account on the sign-in page (and then control workloads).</div>
+    <div style="display:flex; gap:8px; margin-top:6px"><input id="inv-code" readonly style="flex:1; font-family:var(--mono)"><button id="inv-new" class="danger">New code</button></div>
+    <h3 class="sec" style="margin:16px 0 6px">Accounts</h3>
+    <table id="users"></table>
+  </div>
+  <div class="btns"><button id="logout" class="danger">Sign out</button><button id="acct-close">Close</button></div>
+</dialog>
+
 <script>
 "use strict";
 const $ = (s, el = document) => el.querySelector(s);
@@ -304,19 +378,34 @@ function level(v, warn, crit) { return v == null ? null : v >= crit ? "critical"
 function statusEl(kind, text) { const icon = { good: "●", warning: "▲", serious: "▲", critical: "✖" }[kind]; return el("span", { className: `status s-${kind}` }, el("i", { textContent: icon }), text); }
 
 /* ---------- data access (proxied & whitelisted by nginx) ---------- */
+function needLogin(r) { if (r.status === 401) { location.href = "login"; throw new Error("signed out"); } return r; }
+async function api(path, method = "GET", body) {
+  const r = needLogin(await fetch(`api/tower/${path}`, { method, headers: { "X-Tower-Request": "1", ...(body ? { "Content-Type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined }));
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || `error ${r.status}`);
+  return j;
+}
+function toast(msg, bad) { const t = el("div", { className: `toast${bad ? " bad" : ""}`, role: "status", textContent: msg }); document.body.append(t); setTimeout(() => t.remove(), bad ? 6000 : 3000); }
+// run an action from a button: disable it meanwhile, report the result
+async function act(btn, label, fn) {
+  btn.disabled = true;
+  try { await fn(); toast(`${label} ✓`); setTimeout(() => { loadWorkloads(); loadPods().catch(() => {}); }, 1500); }
+  catch (e) { toast(`${label} failed: ${e.message}`, true); }
+  finally { btn.disabled = false; }
+}
 async function prom(query) {
-  const r = await fetch(`api/prom/query?query=${encodeURIComponent(query)}`);
+  const r = needLogin(await fetch(`api/prom/query?query=${encodeURIComponent(query)}`));
   if (!r.ok) throw new Error(`prometheus ${r.status}`);
   return (await r.json()).data.result;
 }
 async function promRange(query, winS) {
   const end = Math.floor(Date.now() / 1000), step = Math.max(15, Math.round(winS / 120));
-  const r = await fetch(`api/prom/query_range?query=${encodeURIComponent(query)}&start=${end - winS}&end=${end}&step=${step}`);
+  const r = needLogin(await fetch(`api/prom/query_range?query=${encodeURIComponent(query)}&start=${end - winS}&end=${end}&step=${step}`));
   if (!r.ok) throw new Error(`prometheus ${r.status}`);
   return (await r.json()).data.result;
 }
 async function es(body) {
-  const r = await fetch("api/es/search", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const r = needLogin(await fetch("api/es/search", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }));
   if (!r.ok) throw new Error(`elasticsearch ${r.status}`);
   return r.json();
 }
@@ -626,6 +715,7 @@ function renderPods() {
     th.onclick = th.onkeydown = ev => { if (ev.type === "keydown" && ev.key !== "Enter") return; state.podSort = k; renderPods(); };
     hr.append(th);
   }
+  hr.append(el("th", { scope: "col", className: "num", textContent: "Actions" }));
   thead.replaceChildren(hr);
   tbody.replaceChildren(...rows.slice(0, 200).map(p => {
     const status = el("td");
@@ -633,10 +723,13 @@ function renderPods() {
     const tr = el("tr", { className: "click", title: "Show this pod's logs" },
       el("td", { textContent: p.ns }), el("td", { className: "trunc", textContent: p.pod }), nodeCell(p.node), status,
       el("td", { className: "num", textContent: fmtCores(p.cpu) }), el("td", { className: "num", textContent: fmtBytes(p.mem) }), el("td", { className: "num", textContent: p.restarts }));
+    const rb = el("button", { textContent: "Restart", title: "Delete this pod; its controller starts a new one", ariaLabel: `Restart pod ${p.pod}` });
+    rb.onclick = async ev => { ev.stopPropagation(); if (await ask(`Restart pod ${p.ns}/${p.pod}?`, "It is deleted and its Deployment/StatefulSet starts a new one. A pod without a controller is gone for good.", "Restart")) act(rb, `Restart ${p.pod}`, () => api(`pods/${p.ns}/${p.pod}`, "DELETE")); };
+    tr.append(el("td", { className: "actions" }, rb));
     tr.onclick = () => showPodLogs(p);
     return tr;
   }));
-  if (!rows.length) tbody.append(el("tr", {}, el("td", { colSpan: 7, className: "empty", textContent: "No pods match" })));
+  if (!rows.length) tbody.append(el("tr", {}, el("td", { colSpan: 8, className: "empty", textContent: "No pods match" })));
 }
 function renderProblems() {
   const rank = p => p.reason ? 0 : p.problem === "NotReady" ? 1 : p.recent ? 2 : p.phase === "Pending" ? 3 : 4;
@@ -757,7 +850,7 @@ async function refreshAll() {
   const guard = (name, p) => p.catch(e => { errors.push(`${name}: ${e.message}`); return null; });
   if (!state.nodes.length) await guard("nodes", loadNodes());
   const [nodesRes, , , alerts] = await Promise.all([
-    guard("hardware", renderNodes()), guard("trends", renderTrends()), guard("pods", loadPods()), guard("alerts", loadAlerts()),
+    guard("hardware", renderNodes()), guard("trends", renderTrends()), guard("pods", loadPods()), guard("alerts", loadAlerts()), guard("workloads", loadWorkloads()),
     state.live ? guard("logs", loadLogs()) : null,
   ]);
   const bad = state.pods.filter(p => p.problem).length, running = state.pods.filter(p => p.phase === "Running").length;
@@ -777,6 +870,99 @@ $("#log-err").onclick = e => { state.logErr = !state.logErr; e.target.ariaPresse
 $("#log-live").onclick = e => { state.live = !state.live; e.target.ariaPressed = String(state.live); e.target.textContent = state.live ? "● Live" : "❚❚ Paused"; };
 for (const id of ["#log-src", "#log-ns", "#log-node"]) $(id).onchange = loadLogs;
 let deb; for (const id of ["#log-q", "#log-pod"]) $(id).oninput = () => { clearTimeout(deb); deb = setTimeout(loadLogs, 350); };
+
+/* ---------- workloads (control through the tower api sidecar) ---------- */
+state.wl = []; state.wlStopped = false;
+const KIND_LABEL = { deployments: "Deployment", statefulsets: "StatefulSet", daemonsets: "DaemonSet" };
+async function loadWorkloads() {
+  try { state.wl = await api("workloads"); }
+  catch (e) { $("#wl").replaceChildren(el("caption", { className: "err-banner", textContent: `Cannot list workloads: ${e.message}` })); throw e; }
+  const sel = $("#wl-ns"), cur = sel.value;
+  sel.replaceChildren(el("option", { value: "", textContent: "All namespaces" }), ...[...new Set(state.wl.map(w => w.namespace))].sort().map(n => el("option", { value: n, textContent: n })));
+  sel.value = cur;
+  renderWorkloads();
+}
+function renderWorkloads() {
+  const q = $("#wl-q").value.trim().toLowerCase(), ns = $("#wl-ns").value;
+  const stopped = w => w.kind !== "daemonsets" && w.desired === 0;
+  const rows = state.wl.filter(w => (!ns || w.namespace === ns) && (!q || `${w.namespace} ${w.name} ${w.images.join(" ")}`.toLowerCase().includes(q)) && (!state.wlStopped || stopped(w)))
+    .sort((a, b) => a.namespace.localeCompare(b.namespace) || a.name.localeCompare(b.name));
+  $("#wl-count").textContent = `· ${state.wl.length} (${state.wl.filter(stopped).length} stopped)`;
+  table($("#wl"), [["Namespace"], ["Name"], ["Kind"], ["Pods"], ["Image"], ["Managed by"], ["Actions", "num"]], rows.map(w => {
+    const id = `${w.kind}/${w.namespace}/${w.name}`, label = `${w.namespace}/${w.name}`;
+    const status = stopped(w) ? statusTd("warning", "Stopped") : statusTd(w.ready >= w.desired ? "good" : "warning", `${w.ready}/${w.desired} ready`);
+    const mgr = el("td"); mgr.append(w.argo ? el("span", { className: "tag argo", textContent: `Argo · ${w.argo}` }) : w.tower ? el("span", { className: "tag tower", textContent: `Tower · ${w.createdBy || "?"}` }) : el("span", { className: "meta", textContent: "–" }));
+    const btns = [];
+    const b = (text, title, fn, cls) => { const x = el("button", { textContent: text, title, className: cls || "", ariaLabel: `${title} ${label}` }); x.onclick = () => fn(x); btns.push(x); };
+    b("Restart", "Roll all pods", async x => { if (await ask(`Restart ${label}?`, "Pods are replaced one by one (all at once for Recreate strategies).", "Restart")) act(x, `Restart ${w.name}`, () => api(`workloads/${id}/restart`, "POST")); });
+    if (w.kind !== "daemonsets") {
+      if (stopped(w)) b("Start", `Scale back to ${w.saved || 1}`, x => act(x, `Start ${w.name}`, () => api(`workloads/${id}/start`, "POST")));
+      else b("Stop", "Scale to 0", async x => { if (await ask(`Stop ${label}?`, `Scales from ${w.desired} to 0 replicas; Start brings it back to ${w.desired}.`, "Stop", true)) act(x, `Stop ${w.name}`, () => api(`workloads/${id}/stop`, "POST")); }, "danger");
+      b("−", "Remove one replica", x => act(x, `Scale ${w.name} to ${Math.max(0, w.desired - 1)}`, () => api(`workloads/${id}/scale`, "POST", { replicas: Math.max(0, w.desired - 1) })));
+      b("+", "Add one replica", x => act(x, `Scale ${w.name} to ${w.desired + 1}`, () => api(`workloads/${id}/scale`, "POST", { replicas: w.desired + 1 })));
+    }
+    if (w.tower) b("Delete", "Delete deployment and its service", async x => { if (await ask(`Delete ${label}?`, "The Deployment and its Service are removed.", "Delete", true)) act(x, `Delete ${w.name}`, () => api(`workloads/${id}`, "DELETE")); }, "danger");
+    return [w.namespace, w.name, KIND_LABEL[w.kind], status, el("td", { className: "trunc", textContent: w.images.join(", "), title: w.images.join("\n") }), mgr, el("td", { className: "actions" }, ...btns)];
+  }), "No workloads match");
+}
+$("#wl-q").oninput = renderWorkloads; $("#wl-ns").onchange = renderWorkloads;
+$("#wl-stopped").onclick = e => { state.wlStopped = !state.wlStopped; e.target.ariaPressed = String(state.wlStopped); renderWorkloads(); };
+
+// in-page confirmation (window.confirm is not available in every WKWebView)
+function ask(title, detail, okLabel, danger) {
+  return new Promise(resolve => {
+    const ok = el("button", { textContent: okLabel, className: danger ? "danger" : "primary", value: "ok" }), no = el("button", { textContent: "Cancel", value: "cancel" });
+    const d = el("dialog", {}, el("h2", { textContent: title }), el("div", { className: "meta", textContent: detail }), el("form", { method: "dialog" }, el("div", { className: "btns" }, no, ok)));
+    d.onclose = () => { resolve(d.returnValue === "ok"); d.remove(); };
+    document.body.append(d); d.showModal(); no.focus();
+  });
+}
+
+$("#wl-new").onclick = async () => {
+  const sel = $("#n-ns"); $("#n-err").textContent = "";
+  try { const nss = await api("namespaces"); const cur = sel.value; sel.replaceChildren(...nss.map(n => el("option", { value: n, textContent: n }))); sel.value = cur || $("#wl-ns").value || "default"; }
+  catch (e) { $("#n-err").textContent = e.message; }
+  $("#dlg-new").showModal(); $("#n-name").focus();
+};
+$("#new-form").onsubmit = async ev => {
+  if (ev.submitter?.value !== "ok") return;
+  ev.preventDefault();
+  if (!$("#new-form").reportValidity()) return;
+  const go = $("#n-go"); go.disabled = true; $("#n-err").textContent = "";
+  try {
+    await api("workloads", "POST", { name: $("#n-name").value.trim(), namespace: $("#n-ns").value, image: $("#n-image").value.trim(), replicas: $("#n-rep").value, port: $("#n-port").value, env: $("#n-env").value });
+    toast(`Created ${$("#n-ns").value}/${$("#n-name").value}`); $("#dlg-new").close(); $("#new-form").reset(); setTimeout(loadWorkloads, 1500);
+  } catch (e) { $("#n-err").textContent = e.message; } finally { go.disabled = false; }
+};
+
+/* ---------- account ---------- */
+async function openAccount() {
+  const me = state.me || {};
+  $("#acct-who").textContent = `Signed in as ${me.user} (${me.role})`;
+  $("#pw-form").hidden = me.user === "admin";
+  $("#acct-admin").hidden = me.role !== "admin";
+  $("#dlg-acct").showModal();
+  if (me.role === "admin") await renderAdmin().catch(e => toast(e.message, true));
+}
+async function renderAdmin() {
+  const [{ invite }, users] = await Promise.all([api("invite"), api("users")]);
+  $("#inv-code").value = invite;
+  table($("#users"), [["Account"], ["Role"], ["Created"], ["", "num"]], users.map(u => {
+    const del = el("button", { className: "danger small", textContent: "Delete", ariaLabel: `Delete account ${u.name}` });
+    del.onclick = async () => { if (await ask(`Delete account ${u.name}?`, "Their sessions stop working immediately.", "Delete", true)) act(del, `Delete ${u.name}`, async () => { await api(`users/${u.name}`, "DELETE"); await renderAdmin(); }); };
+    return [u.name, u.role, u.created ? new Date(u.created).toLocaleDateString() : "–", el("td", { className: "actions" }, del)];
+  }), "No accounts yet: share the invitation code");
+}
+$("#user-btn").onclick = openAccount;
+$("#acct-close").onclick = () => $("#dlg-acct").close();
+$("#logout").onclick = async () => { await fetch("auth/logout", { method: "POST", headers: { "X-Tower-Request": "1" } }).catch(() => {}); location.href = "login"; };
+$("#inv-new").onclick = async () => { if (await ask("Create a new invitation code?", "The current code stops working. Existing accounts are not affected.", "New code", true)) act($("#inv-new"), "New invitation code", async () => { $("#inv-code").value = (await api("invite", "POST")).invite; }); };
+$("#pw-form").onsubmit = async ev => {
+  ev.preventDefault(); $("#pw-err").textContent = "";
+  try { await api("password", "POST", { current: $("#pw-cur").value, password: $("#pw-new").value }); $("#pw-form").reset(); toast("Password changed"); }
+  catch (e) { $("#pw-err").textContent = e.message; }
+};
+api("me").then(me => { state.me = me; $("#user-name").textContent = me.user; }).catch(() => {});
 
 /* ---------- node detail drawer ---------- */
 const NIC = 'device!~"lo.*|pflog.*|pfsync.*|enc.*|veth.*|cni.*|flannel.*|cali.*|lxc.*|kube.*|docker.*|br-.*|tunl.*|vxlan.*"';

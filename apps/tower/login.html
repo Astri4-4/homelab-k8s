@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111111">
+<title>Sign in · Tower Control</title>
+<style>
+  :root { color-scheme: dark; --bg: #111111; --surface-1: #191919; --surface-2: #222222; --border: #2e2e2e;
+    --text-primary: #efefef; --text-secondary: #9c9c9c; --accent: #338ced; --critical: #dc3c3d; --good: #0aac23; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 20px; background: var(--bg); color: var(--text-primary); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { width: min(380px, 100%); background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; padding: 24px; }
+  h1 { margin: 0 0 4px; font-size: 19px; } h1 span { color: var(--text-secondary); font-weight: 400; }
+  p.sub { margin: 0 0 18px; color: var(--text-secondary); }
+  label { display: block; margin: 12px 0 4px; color: var(--text-secondary); font-size: 12px; }
+  input { width: 100%; font: inherit; color: var(--text-primary); background: var(--surface-2); border: 1px solid var(--border); border-radius: 7px; padding: 9px 10px; }
+  button { font: inherit; cursor: pointer; border-radius: 7px; padding: 9px 12px; border: 1px solid var(--border); color: var(--text-primary); background: var(--surface-2); }
+  button.primary { width: 100%; margin-top: 18px; background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  button.link { background: none; border: 0; padding: 0; color: var(--accent); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .err { margin-top: 12px; color: var(--critical); min-height: 1.4em; }
+  .switch { margin-top: 16px; color: var(--text-secondary); text-align: center; }
+  .hint { color: var(--text-secondary); font-size: 12px; margin-top: 4px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Tower Control <span>· homelab</span></h1>
+  <p class="sub" id="sub">Sign in to continue</p>
+  <form id="f" novalidate>
+    <label for="user">Username</label>
+    <input id="user" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required>
+    <div id="signup-fields" hidden>
+      <div class="hint">At least 10 characters.</div>
+      <label for="password2">Confirm password</label>
+      <input id="password2" type="password" autocomplete="new-password">
+      <label for="invite">Invitation code</label>
+      <input id="invite" autocomplete="off" autocapitalize="none" spellcheck="false">
+      <div class="hint">Shown to the admin in Tower › Account, or:<br><code>kubectl -n logging get secret tower-users -o jsonpath='{.data.store\.json}' | base64 -d | jq -r .invite</code></div>
+    </div>
+    <div class="err" id="err" role="alert"></div>
+    <button class="primary" id="go" type="submit">Sign in</button>
+  </form>
+  <div class="switch"><span id="q">No account yet?</span> <button class="link" id="toggle" type="button">Create one</button></div>
+</main>
+<script>
+"use strict";
+const $ = s => document.querySelector(s);
+let signup = location.hash === "#signup";
+function mode() {
+  $("#signup-fields").hidden = !signup;
+  $("#password").autocomplete = signup ? "new-password" : "current-password";
+  $("#sub").textContent = signup ? "Create your account" : "Sign in to continue";
+  $("#go").textContent = signup ? "Create account" : "Sign in";
+  $("#q").textContent = signup ? "Already have an account?" : "No account yet?";
+  $("#toggle").textContent = signup ? "Sign in" : "Create one";
+  $("#err").textContent = "";
+}
+$("#toggle").onclick = () => { signup = !signup; mode(); $("#user").focus(); };
+$("#f").onsubmit = async ev => {
+  ev.preventDefault();
+  const user = $("#user").value.trim().toLowerCase(), password = $("#password").value;
+  if (signup && password !== $("#password2").value) { $("#err").textContent = "Passwords do not match"; return; }
+  $("#go").disabled = true; $("#err").textContent = "";
+  try {
+    const r = await fetch(signup ? "auth/signup" : "auth/login", { method: "POST", headers: { "Content-Type": "application/json", "X-Tower-Request": "1" },
+      body: JSON.stringify(signup ? { user, password, invite: $("#invite").value.trim() } : { user, password }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || `Error ${r.status}`);
+    location.replace("./");
+  } catch (e) { $("#err").textContent = e.message; } finally { $("#go").disabled = false; }
+};
+mode();
+</script>
+</body>
+</html>

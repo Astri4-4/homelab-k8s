@@ -1,7 +1,10 @@
 # Tower Control : page unique qui agrège métriques (Prometheus) et logs (Elasticsearch).
 # Vit dans le namespace logging pour monter le CA d'Elasticsearch (secret ECK).
-# Identifiants UI : user "admin", mot de passe :
+# Connexion : page /login. Compte "admin" historique, mot de passe :
 #   kubectl -n logging get secret tower-auth -o jsonpath='{.data.ui-password}' | base64 -d
+# Autres comptes : inscription sur /login avec le code d'invitation (visible par l'admin dans Tower › Account), ou :
+#   kubectl -n logging get secret tower-users -o jsonpath='{.data.store\.json}' | base64 -d | jq -r .invite
+# Sidecar "api" (api.js) : sessions, comptes (secret tower-users) et actions sur les workloads (RBAC en bas).
 # Tuile PhoneBox : https://tower.home.sachaguerin.fr/phonebox/?t=<jeton>, jeton :
 #   kubectl -n logging get secret tower-auth -o jsonpath='{.data.phonebox-token}' | base64 -d
 apiVersion: apps/v1
@@ -17,6 +20,8 @@ spec:
       labels: { app: tower }
     spec:
       nodeSelector: { kubernetes.io/hostname: talosmaster }
+      serviceAccountName: tower
+      automountServiceAccountToken: false   # jeton monté seulement dans le sidecar api (volume "sa")
       securityContext:
         runAsNonRoot: true
         runAsUser: 101
@@ -46,17 +51,40 @@ spec:
           volumeMounts:
             - { name: web, mountPath: /usr/share/nginx/html, readOnly: true }
             - { name: nginx, mountPath: /etc/nginx/templates, readOnly: true }
-            - { name: auth, mountPath: /etc/tower/auth, readOnly: true }
             - { name: es-ca, mountPath: /etc/tower/es-ca, readOnly: true }
+        - name: api
+          image: node:22-alpine
+          command: [node, /app/api.js]
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef: { fieldPath: metadata.namespace }
+            - name: ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: tower-auth, key: ui-password }
+            - { name: SA_DIR, value: /var/run/secrets/tower-sa }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 10m, memory: 48Mi }
+            limits: { memory: 160Mi }   # scrypt (N=16384) prend ~16 Mo par hash
+          volumeMounts:
+            - { name: api, mountPath: /app, readOnly: true }
+            - { name: sa, mountPath: /var/run/secrets/tower-sa, readOnly: true }
       volumes:
         - name: web
           configMap: { name: tower-web }
         - name: nginx
           configMap: { name: tower-nginx }
-        - name: auth
-          secret:
-            secretName: tower-auth
-            items: [{ key: htpasswd, path: htpasswd }]
+        - name: api
+          configMap: { name: tower-api }
+        - name: sa
+          projected:
+            sources:
+              - serviceAccountToken: { path: token, expirationSeconds: 3600 }
+              - configMap: { name: kube-root-ca.crt, items: [{ key: ca.crt, path: ca.crt }] }
         - name: es-ca
           secret:
             secretName: logs-es-http-certs-public
@@ -93,3 +121,61 @@ spec:
                 name: tower
                 port:
                   number: 80
+---
+# Droits du sidecar api : lire les workloads, les redémarrer / scaler, supprimer des pods,
+# créer et supprimer des Deployments (+ Services) depuis Tower. Pas d'exec, pas de lecture des secrets.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: tower
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: tower-api
+rules:
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [get, list]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, delete]
+  - apiGroups: [""]
+    resources: [services]
+    verbs: [get, create, delete]
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, list, patch, create, delete]
+  - apiGroups: [apps]
+    resources: [statefulsets, daemonsets]
+    verbs: [get, list, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: tower-api
+subjects:
+  - { kind: ServiceAccount, name: tower, namespace: logging }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: tower-api }
+---
+# Stockage des comptes : uniquement le secret tower-users (créé par le sidecar au premier démarrage)
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: tower-users-store
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [tower-users]
+    verbs: [get, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: tower-users-store
+subjects:
+  - { kind: ServiceAccount, name: tower, namespace: logging }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: tower-users-store }
