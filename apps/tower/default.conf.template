@@ -44,5 +44,22 @@ server {
         proxy_read_timeout 30s;
     }
 
+    # Tuile PhoneBox (widget Custom HTML par URL) : pas de basic auth possible dans une iframe PhoneBox,
+    # donc un jeton en lecture seule dans l'URL (?t=...), qui n'ouvre que cette page et ses requêtes Prometheus.
+    location = /phonebox/ {
+        auth_basic off;
+        if ($arg_t != "${PHONEBOX_TOKEN}") { return 403; }
+        add_header Cache-Control "no-cache";
+        add_header Referrer-Policy "no-referrer";
+        try_files /phonebox.html =404;
+    }
+    location = /phonebox/api/query {
+        auth_basic off;
+        limit_except GET { deny all; }
+        if ($arg_t != "${PHONEBOX_TOKEN}") { return 403; }
+        proxy_set_header Authorization "";
+        proxy_pass http://monitoring-kube-prometheus-prometheus.monitoring.svc:9090/api/v1/query;
+    }
+
     location / { return 404; }
 }

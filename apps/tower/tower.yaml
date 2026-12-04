@@ -2,6 +2,8 @@
 # Vit dans le namespace logging pour monter le CA d'Elasticsearch (secret ECK).
 # Identifiants UI : user "admin", mot de passe :
 #   kubectl -n logging get secret tower-auth -o jsonpath='{.data.ui-password}' | base64 -d
+# Tuile PhoneBox : https://tower.home.sachaguerin.fr/phonebox/?t=<jeton>, jeton :
+#   kubectl -n logging get secret tower-auth -o jsonpath='{.data.phonebox-token}' | base64 -d
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -28,6 +30,9 @@ spec:
             - name: ES_BASIC
               valueFrom:
                 secretKeyRef: { name: tower-auth, key: es-basic }
+            - name: PHONEBOX_TOKEN
+              valueFrom:
+                secretKeyRef: { name: tower-auth, key: phonebox-token }
           readinessProbe:
             httpGet: { path: /healthz, port: http }
           livenessProbe:
@@ -70,8 +75,13 @@ apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: tower
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod   # HTTPS requis par l'iframe PhoneBox (pas d'exception ATS)
 spec:
   ingressClassName: traefik
+  tls:
+    - hosts: [tower.home.sachaguerin.fr]
+      secretName: tower-tls
   rules:
     - host: tower.home.sachaguerin.fr
       http:

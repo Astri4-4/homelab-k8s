@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Homelab · PhoneBox tile</title>
+<!--
+  A Tower Control view sized for a PhoneBox "Custom HTML" widget (web page by address):
+    https://tower.home.sachaguerin.fr/phonebox/?t=<token>[&nodes=talosmaster,talosnode1][&title=Homelab][&bg=card]
+  The token (secret tower-auth, key phonebox-token) only opens this page and its read-only Prometheus queries.
+  Layout follows the frame: rings when there is room, one bar row per node when the tile is small.
+-->
+<style>
+  :root {
+    color-scheme: dark;
+    --text: #eef2f6; --muted: #8a94a3; --dim: #5b6472; --line: rgba(255,255,255,.08); --track: rgba(255,255,255,.08);
+    /* PhoneBox's own metric colours, so the tile reads like its PC widgets */
+    --cpu: #2dd4bf; --ram: #a78bfa; --temp: #fb7185; --gpu: #84cc16;
+    --ok: #22c55e; --warn: #f59e0b; --err: #ef4444;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: transparent; color: var(--text); font: 13px/1.3 -apple-system, system-ui, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; overflow: hidden; }
+  body.card { background: rgba(255,255,255,.045); }
+  #root { height: 100%; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; container-type: size; }
+  .head { display: flex; align-items: baseline; gap: 8px; white-space: nowrap; overflow: hidden; }
+  .title { font-size: 11px; letter-spacing: .12em; text-transform: uppercase; font-weight: 700; color: var(--muted); }
+  .sum { font-size: 11px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; }
+  .sum b { color: var(--text); font-weight: 600; }
+  .s-ok { color: var(--ok); } .s-warn { color: var(--warn); } .s-err { color: var(--err); }
+  .nodes { flex: 1; min-height: 0; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 10px; }
+  .node { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 14px; background: rgba(255,255,255,.035); border: 1px solid var(--line); }
+  .n-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+  .n-name { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .n-meta { margin-left: auto; font-size: 10px; color: var(--dim); white-space: nowrap; }
+
+  /* big tile: three rings per node */
+  .rings { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; align-items: center; }
+  .ring { position: relative; display: grid; place-items: center; min-height: 0; height: 100%; }
+  .ring svg { position: absolute; width: min(100%, 100cqh); max-height: 100%; aspect-ratio: 1; transform: rotate(-90deg); }
+  .ring .bg { fill: none; stroke: var(--track); stroke-width: 9; }
+  .ring .fg { fill: none; stroke: var(--c); stroke-width: 9; stroke-linecap: round; transition: stroke-dashoffset .8s ease; filter: drop-shadow(0 0 5px color-mix(in srgb, var(--c) 45%, transparent)); }
+  .ring .v { position: relative; text-align: center; font-variant-numeric: tabular-nums; font-weight: 650; font-size: clamp(11px, 4.2cqmin, 20px); }
+  .ring .v small { display: block; font-size: 9px; font-weight: 700; letter-spacing: .1em; color: var(--muted); }
+  .gpu { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+  .gpu b { color: var(--gpu); font-weight: 600; }
+
+  /* small tile: a bar row per node */
+  .bars { display: none; gap: 4px; }
+  .bar { display: grid; grid-template-columns: 30px 1fr 42px; align-items: center; gap: 6px; font-size: 11px; font-variant-numeric: tabular-nums; }
+  .bar label { color: var(--muted); font-size: 9px; font-weight: 700; letter-spacing: .08em; }
+  .bar .tr { height: 5px; border-radius: 3px; background: var(--track); overflow: hidden; }
+  .bar .fl { height: 100%; border-radius: 3px; background: var(--c); transition: width .8s ease; }
+  .bar span { text-align: right; }
+
+  @container (max-height: 190px) {
+    .nodes { grid-auto-flow: row; grid-auto-rows: minmax(0, 1fr); grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+    .rings, .gpu { display: none; }
+    .bars { display: grid; }
+    .node { padding: 6px 8px; gap: 4px; }
+  }
+  @container (max-height: 120px) { .head { display: none; } .bar:nth-child(3) { display: none; } }
+  @container (max-width: 420px) and (min-height: 191px) {
+    .nodes { grid-auto-flow: row; grid-auto-columns: auto; grid-auto-rows: minmax(0, 1fr); }
+  }
+  .empty { flex: 1; display: grid; place-items: center; color: var(--muted); text-align: center; font-size: 13px; }
+  .stale { opacity: .55; }
+</style>
+</head>
+<body>
+<div id="root">
+  <div class="head"><span class="title" id="title">Homelab</span><span class="sum" id="sum"></span></div>
+  <div class="nodes" id="nodes"><div class="empty">Loading…</div></div>
+</div>
+<script>
+"use strict";
+const P = new URLSearchParams(location.search);
+const TOKEN = P.get("t") || "";
+const ONLY = (P.get("nodes") || "").split(",").map(s => s.trim()).filter(Boolean);
+if (P.get("title") != null) document.getElementById("title").textContent = P.get("title");
+if (P.get("bg") === "card") document.body.classList.add("card");
+const $ = id => document.getElementById(id);
+const el = (tag, cls, ...kids) => { const e = document.createElement(tag); if (cls) e.className = cls; for (const k of kids) e.append(k); return e; };
+
+async function q(query) {
+  const r = await fetch(`api/query?query=${encodeURIComponent(query)}&t=${encodeURIComponent(TOKEN)}`, { cache: "no-store" });
+  if (!r.ok) throw new Error(r.status === 403 ? "Wrong or missing token (t=…)" : `HTTP ${r.status}`);
+  return (await r.json()).data.result;
+}
+const level = (v, warn, crit) => v == null ? "" : v >= crit ? "err" : v >= warn ? "warn" : "";
+const colour = (base, lv) => lv ? `var(--${lv})` : `var(--${base})`;
+
+function ring(label, pct, text, base, lv) {
+  const r = 40, c = 2 * Math.PI * r, p = Math.max(0, Math.min(100, pct || 0));
+  const box = el("div", "ring");
+  box.style.setProperty("--c", colour(base, lv));
+  box.innerHTML = `<svg viewBox="0 0 100 100" aria-hidden="true"><circle class="bg" cx="50" cy="50" r="${r}"/><circle class="fg" cx="50" cy="50" r="${r}" stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${(c * (1 - p / 100)).toFixed(1)}"/></svg>`; // numbers only
+  const v = el("div", "v", text); v.prepend(el("small", null, label));
+  box.append(v);
+  box.setAttribute("role", "img"); box.setAttribute("aria-label", `${label} ${text}`);
+  return box;
+}
+function bar(label, pct, text, base, lv) {
+  const fl = el("div", "fl"); fl.style.width = `${Math.max(0, Math.min(100, pct || 0))}%`; fl.style.setProperty("--c", colour(base, lv));
+  return el("div", "bar", el("label", null, label), el("div", "tr", fl), el("span", lv ? `s-${lv}` : null, text));
+}
+
+let last = null;
+async function load() {
+  const [info, ready, cpu, mem, temp, pods, alerts, gUtil, gTemp] = await Promise.all([
+    q("kube_node_info"),
+    q('kube_node_status_condition{condition="Ready",status="true"}'),
+    q('100 * (1 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[2m])))'),
+    q("100 * (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)"),
+    q("max by (instance) (node_hwmon_temp_celsius)"),
+    q('count(kube_pod_status_phase{phase="Running"} == 1)'),
+    q('count(ALERTS{alertstate="firing",alertname!~"Watchdog|InfoInhibitor"}) or vector(0)'),
+    q("100 * nvidia_smi_utilization_gpu_ratio"),
+    q("nvidia_smi_temperature_gpu"),
+  ]);
+  const ipTo = Object.fromEntries(info.map(x => [x.metric.internal_ip, x.metric.node]));
+  const byInst = res => Object.fromEntries(res.map(x => [ipTo[(x.metric.instance || "").split(":")[0]], +x.value[1]]));
+  const byNode = res => Object.fromEntries(res.map(x => [x.metric.node, +x.value[1]]));
+  return {
+    nodes: info.map(x => x.metric.node).filter(n => !ONLY.length || ONLY.includes(n)).sort(),
+    ready: byNode(ready), cpu: byInst(cpu), mem: byInst(mem), temp: byInst(temp), gUtil: byNode(gUtil), gTemp: byNode(gTemp),
+    pods: pods[0] ? +pods[0].value[1] : null, alerts: alerts[0] ? +alerts[0].value[1] : 0,
+  };
+}
+
+function render(d) {
+  const readyN = d.nodes.filter(n => d.ready[n] === 1).length;
+  const sum = $("sum"); sum.replaceChildren();
+  const okNodes = readyN === d.nodes.length;
+  sum.append(el("span", okNodes ? "s-ok" : "s-err", okNodes ? "● " : "✖ "), el("b", null, `${readyN}/${d.nodes.length}`), " nodes · ", el("b", null, String(d.pods ?? "–")), " pods");
+  if (d.alerts) sum.append(" · ", el("span", "s-warn", `▲ ${d.alerts} alert${d.alerts > 1 ? "s" : ""}`));
+  const host = $("nodes");
+  host.replaceChildren(...d.nodes.map(n => {
+    const ok = d.ready[n] === 1, c = d.cpu[n], m = d.mem[n], t = d.temp[n];
+    const dot = el("span", "dot"); dot.style.background = ok ? "var(--ok)" : "var(--err)";
+    const card = el("div", "node", el("div", "n-head", dot, el("span", "n-name", n), el("span", "n-meta", ok ? "" : "NOT READY")));
+    card.setAttribute("aria-label", `${n}: ${ok ? "ready" : "not ready"}`);
+    const pc = v => v == null ? "–" : `${Math.round(v)}%`, tc = v => v == null ? "–" : `${Math.round(v)}°`;
+    const lc = level(c, 75, 90), lm = level(m, 80, 92), lt = level(t, 75, 88);
+    card.append(el("div", "rings", ring("CPU", c, pc(c), "cpu", lc), ring("RAM", m, pc(m), "ram", lm), ring("TEMP", t, tc(t), "temp", lt)));
+    if (d.gUtil[n] != null) { const g = el("div", "gpu", "GPU "); g.append(el("b", null, pc(d.gUtil[n])), ` · ${tc(d.gTemp[n])}`); card.append(g); }
+    card.append(el("div", "bars", bar("CPU", c, pc(c), "cpu", lc), bar("RAM", m, pc(m), "ram", lm), bar("TEMP", t, tc(t), "temp", lt)));
+    return card;
+  }));
+}
+
+async function tick() {
+  if (!TOKEN) { $("nodes").replaceChildren(el("div", "empty", "Add ?t=<token> to this page's address")); return; }
+  try { last = await load(); render(last); document.body.classList.remove("stale"); }
+  catch (e) {
+    if (last) document.body.classList.add("stale"); // keep the last values, dimmed
+    else $("nodes").replaceChildren(el("div", "empty", `Can't reach Tower\n${e.message}`));
+  }
+}
+tick();
+setInterval(() => { if (!document.hidden) tick(); }, 10000);
+</script>
+</body>
+</html>
