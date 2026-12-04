@@ -113,7 +113,7 @@ function moveBlockers(pod, owner, node) {
   else if (!["deployments", "statefulsets"].includes(owner?.kind)) why.push("Only pods of a Deployment or StatefulSet can be moved");
   const host = (spec.volumes || []).filter(v => v.hostPath).map(v => v.name);
   if (host.length) why.push(`hostPath volume ${host.join(", ")} keeps its data on ${spec.nodeName}`);
-  if (spec.affinity?.nodeAffinity?.requiredDuringSchedulingIgnoredDuringExecution) why.push("Required node affinity in its manifest: change it in git");
+  if (owner?.kind !== "daemonsets" && spec.affinity?.nodeAffinity?.requiredDuringSchedulingIgnoredDuringExecution) why.push("Required node affinity in its manifest: change it in git");
   if (!node) return why;
   if (node.metadata.name === spec.nodeName) why.push("Runs there now");
   if (!nodeReady(node)) why.push("Node not Ready");
