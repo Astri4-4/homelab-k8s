@@ -21,14 +21,14 @@
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; background: transparent; color: var(--text); font: 13px/1.3 -apple-system, system-ui, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; overflow: hidden; }
   body.card { background: rgba(255,255,255,.045); }
-  #root { height: 100%; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; container-type: size; }
+  #root { height: 100%; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; container: tile / size; }
   .head { display: flex; align-items: baseline; gap: 8px; white-space: nowrap; overflow: hidden; }
   .title { font-size: 11px; letter-spacing: .12em; text-transform: uppercase; font-weight: 700; color: var(--muted); }
   .sum { font-size: 11px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; }
   .sum b { color: var(--text); font-weight: 600; }
   .s-ok { color: var(--ok); } .s-warn { color: var(--warn); } .s-err { color: var(--err); }
   .nodes { flex: 1; min-height: 0; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 10px; }
-  .node { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 14px; background: rgba(255,255,255,.035); border: 1px solid var(--line); }
+  .node { container: node / size; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 14px; background: rgba(255,255,255,.035); border: 1px solid var(--line); }
   .n-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
   .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
   .n-name { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -36,12 +36,12 @@
 
   /* big tile: three rings per node */
   .rings { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; align-items: center; }
-  .ring { position: relative; display: grid; place-items: center; min-height: 0; height: 100%; }
-  .ring svg { position: absolute; width: min(100%, 100cqh); max-height: 100%; aspect-ratio: 1; transform: rotate(-90deg); }
+  .ring { position: relative; display: grid; place-items: center; min-height: 0; height: 100%; container-type: size; }
+  .ring svg { position: absolute; width: min(100cqw, 100cqh); height: min(100cqw, 100cqh); transform: rotate(-90deg); }
   .ring .bg { fill: none; stroke: var(--track); stroke-width: 9; }
   .ring .fg { fill: none; stroke: var(--c); stroke-width: 9; stroke-linecap: round; transition: stroke-dashoffset .8s ease; filter: drop-shadow(0 0 5px color-mix(in srgb, var(--c) 45%, transparent)); }
-  .ring .v { position: relative; text-align: center; font-variant-numeric: tabular-nums; font-weight: 650; font-size: clamp(11px, 4.2cqmin, 20px); }
-  .ring .v small { display: block; font-size: 9px; font-weight: 700; letter-spacing: .1em; color: var(--muted); }
+  .ring .v { position: relative; text-align: center; font-variant-numeric: tabular-nums; font-weight: 650; font-size: clamp(10px, 20cqmin, 22px); line-height: 1.1; }
+  .ring .v small { display: block; font-size: clamp(7px, 9cqmin, 10px); font-weight: 700; letter-spacing: .1em; color: var(--muted); }
   .gpu { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
   .gpu b { color: var(--gpu); font-weight: 600; }
 
@@ -53,15 +53,24 @@
   .bar .fl { height: 100%; border-radius: 3px; background: var(--c); transition: width .8s ease; }
   .bar span { text-align: right; }
 
-  @container (max-height: 190px) {
+  /* short tile: nodes side by side, wrapping */
+  @container tile (max-height: 190px) {
     .nodes { grid-auto-flow: row; grid-auto-rows: minmax(0, 1fr); grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+  }
+  @container tile (max-height: 120px) { .head { display: none; } .nodes { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); } }
+  /* square or tall tile: one node per row */
+  @container tile (max-aspect-ratio: 1/1) and (min-height: 191px) {
+    .nodes { grid-auto-flow: row; grid-auto-columns: auto; grid-auto-rows: minmax(0, 1fr); }
+  }
+  /* node card too short for rings: bars */
+  @container node (max-height: 125px) {
     .rings, .gpu { display: none; }
     .bars { display: grid; }
-    .node { padding: 6px 8px; gap: 4px; }
   }
-  @container (max-height: 120px) { .head { display: none; } .bar:nth-child(3) { display: none; } }
-  @container (max-width: 420px) and (min-height: 191px) {
-    .nodes { grid-auto-flow: row; grid-auto-columns: auto; grid-auto-rows: minmax(0, 1fr); }
+  @container node (max-height: 80px) { .bar:nth-child(3) { display: none; } }
+  /* tall, narrow node card: rings stacked */
+  @container node (max-aspect-ratio: 2/3) {
+    .rings { grid-template-columns: 1fr; grid-template-rows: repeat(3, minmax(0, 1fr)); }
   }
   .empty { flex: 1; display: grid; place-items: center; color: var(--muted); text-align: center; font-size: 13px; }
   .stale { opacity: .55; }

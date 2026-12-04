@@ -64,6 +64,17 @@ anything pushed to master gets deployed. Comments in manifests are in French.
 - SideStore source: https://raw.githubusercontent.com/Astri4-4/homelab-k8s/master/ios/sidestore-source.json
 - The web UI is responsive (phone breakpoint at 700px; grid items have `min-width: 0` so wide tables don't stretch the page).
 
+## PhoneBox tile, added 2026-12-04
+- `apps/tower/phonebox.html`, served at https://tower.home.sachaguerin.fr/phonebox/?t=<token>: node CPU/RAM/temp rings, plus GPU,
+  ready state, pod and alert counts, refreshed every 10 s. Its layout adapts to the tile size (rings, stacked rings, or bars;
+  CSS container queries `tile` and `node`). Params: `nodes=a,b`, `title=`, `bg=card`.
+- Meant for a PhoneBox (Astri4-4/phonebox-ios) **Custom HTML** widget with a web page by address. PhoneBox iframes can't do basic auth,
+  so nginx checks a token instead: `?t=` must equal `PHONEBOX_TOKEN` (tower-auth key `phonebox-token`). The token opens only
+  `/phonebox/` and `/phonebox/api/query` (Prometheus instant query, GET). Get it with:
+  `kubectl -n logging get secret tower-auth -o jsonpath='{.data.phonebox-token}' | base64 -d`
+- The tower ingress now has a Let's Encrypt cert (`tower-tls`, cert-manager DNS-01), because the iOS app has no ATS exception. HTTP still works.
+- PhoneBox iOS needed a fix to load https pages in widget iframes (`FramePolicy`, commit d7d08a9, release 1.0.5+).
+
 ## Open items (as of 2026-12-04)
 - Verified 2026-12-04: pod logs from all 3 nodes, Talos logs from both home servers, all 12 Prometheus jobs up,
   hwmon temps, cAdvisor, kube-state-metrics, GPU metrics, the 7 Homelab dashboards, Kibana data view `filebeat-*`.
@@ -76,4 +87,6 @@ anything pushed to master gets deployed. Comments in manifests are in French.
   while the chart's `publishedService` is enabled. Pending decision: revert it, or also set
   `providers.kubernetesIngress.publishedService.enabled: false` (this would make every Ingress Healthy in Argo).
 - ES on 3-replica Longhorn includes the OVH disk (synchronous replication over the WAN). Consider a 1-replica StorageClass for ES.
+- 2026-12-04 ~06:50: control plane on talosmaster flapped (apiserver refused connections, controller-manager/scheduler restarting),
+  etcd "apply request took too long" 300–900 ms, `sda` (system disk, etcd) ~78 % busy. Not investigated yet.
 - Not done: SMART disk metrics, alert routing (Alertmanager has no receivers), Talos logs from the OVH node.
