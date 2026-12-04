@@ -265,7 +265,7 @@
         <button class="primary" id="wl-new">+ New deployment</button>
       </div>
       <div class="scroll" style="max-height:560px"><table id="wl"></table></div>
-      <div class="meta" style="margin-top:8px">Stop scales to 0 and remembers the replica count for Start. Restart rolls the pods. Argo CD ignores replica counts and restarts, so they stick; a change in git to that app re-applies its replicas.</div>
+      <div class="meta" style="margin-top:8px">Stop scales to 0 and remembers the replica count for Start. Restart rolls the pods. Workloads tagged Argo are reconciled by Argo CD: unless argocd-cm ignores replica counts, self-heal puts them back to the count in git.</div>
     </div>
   </section>
 

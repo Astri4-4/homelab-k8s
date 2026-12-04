@@ -46,9 +46,20 @@ anything pushed to master gets deployed. Comments in manifests are in French.
   thresholds, and that node's logs with its noisiest error sources. The tower's nginx access log is off, because its own polling flooded the log views.
 - Code: `apps/tower/index.html` (vanilla JS/SVG, no build step) + `default.conf.template` (nginx). Kustomize `configMapGenerator`
   is used so that any page change redeploys the pod. Argo app `tower`, deployed in ns `logging` (needed to mount the ECK CA `logs-es-http-certs-public`).
-- nginx proxies only whitelisted read paths: `/api/prom/{query,query_range,alerts}` (GET) and `/api/es/search` (POST,
+- nginx proxies whitelisted paths: `/api/prom/{query,query_range,alerts}` (GET), `/api/tower/` (sidecar) and `/api/es/search` (POST,
   fixed to `filebeat-*/_search`). ES access uses the `tower` user (file realm, role `tower_reader` = read on filebeat-*).
-- UI login: user `admin`, password: `kubectl -n logging get secret tower-auth -o jsonpath='{.data.ui-password}' | base64 -d`.
+- Auth (since 2026-12-04): sidecar `api` (`apps/tower/api.js`, Node, no deps, 127.0.0.1:8081) behind nginx `auth_request`. Page `/login`
+  signs in or creates an account; sign-up needs the invitation code (admin sees it in Tower › Account, or
+  `kubectl -n logging get secret tower-users -o jsonpath='{.data.store\.json}' | base64 -d | jq -r .invite`).
+  Sessions are HMAC cookies (30 days); accounts (scrypt hashes, role operator), session key and invite live in secret `tower-users`
+  (created by the sidecar; deleting it logs everyone out and resets the code). Built-in `admin` keeps the `tower-auth` `ui-password`
+  and can list/delete accounts. Basic auth headers are still accepted (scripts); mutating requests need header `X-Tower-Request: 1` (CSRF).
+- Workload control (`/api/tower/…`, ServiceAccount `tower`, ClusterRole `tower-api`): restart/stop/start/scale Deployments and
+  StatefulSets, restart DaemonSets, delete pods, create a Deployment (+ Service if a port) and delete only those created by Tower
+  (label `app.kubernetes.io/managed-by: tower`). `kube-system` is read-only. Stop saves replicas in annotation `tower.sachaguerin.fr/replicas`.
+  Every action is logged by the sidecar ("tower action …", field `tower_audit`). Self-check: `node apps/tower/api.test.js`.
+  Argo CD self-heal reverts replica changes on Argo-managed workloads unless `argocd-cm` has
+  `resource.customizations.ignoreDifferences.apps_Deployment|apps_StatefulSet` for `.spec.replicas` and the `restartedAt` annotation.
   Secrets are SealedSecrets (`apps/tower/sealed-secret.yaml`, `apps/logging/tower-es-user.sealed.yaml`).
 - Filebeat adds `tower.node` (the k8s node name) to every event, so Talos logs can be filtered by node.
 - The colors follow the dataviz reference palette, dark mode only (slots 1–3, validated all-pairs against #191919). Node colors are fixed per name.
