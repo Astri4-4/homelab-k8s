@@ -10,7 +10,7 @@
     color-scheme: dark;
     --bg: #111111; --surface-1: #191919; --surface-2: #222222; --border: #2e2e2e; --grid: #2a2a2a;
     --text-primary: #efefef; --text-secondary: #9c9c9c; --text-muted: #6f6f6f;
-    --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --neutral: #5c5c5c;
+    --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --series-4: #d28e05; --series-5: #e24d8b; --series-6: #0aac23; --neutral: #5c5c5c;
     --good: #0aac23; --warning: #fbb315; --serious: #f18a59; --critical: #dc3c3d;
     --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
   }
@@ -88,6 +88,36 @@
   .toolbar input[type=search] { min-width: 220px; flex: 1; max-width: 420px; }
   .tag { display: inline-block; padding: 0 6px; border-radius: 4px; background: var(--surface-2); color: var(--text-secondary); font-size: 11px; }
   .empty { color: var(--text-muted); padding: 14px 4px; }
+
+  /* clickable node cards */
+  .node-card { cursor: pointer; transition: border-color .15s, background .15s; }
+  .node-card:hover, .node-card:focus-visible { border-color: #4a4a4a; background: #1c1c1c; }
+  .node-card .more { color: var(--series-1); font-size: 12px; margin-top: 10px; }
+  .linkish { background: none; border: 0; padding: 0; color: var(--series-1); cursor: pointer; }
+  .linkish:hover { text-decoration: underline; }
+
+  /* node drawer */
+  .scrim { position: fixed; inset: 0; background: rgba(0,0,0,.6); z-index: 20; }
+  .drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(1240px, 96vw); z-index: 21; background: var(--bg); border-left: 1px solid var(--border); overflow-y: auto; box-shadow: -20px 0 60px rgba(0,0,0,.6); }
+  .d-head { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 12px; padding: 14px 22px; background: rgba(17,17,17,.96); border-bottom: 1px solid var(--border); }
+  .d-head h2 { margin: 0; font-size: 18px; }
+  .d-head .sub { color: var(--text-secondary); font-size: 12px; }
+  .d-head .close { margin-left: auto; font-size: 18px; line-height: 1; padding: 4px 10px; }
+  .d-body { padding: 16px 22px 40px; display: grid; gap: 16px; }
+  .d-body h3.sec { margin: 0 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--text-secondary); }
+  .kv { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px 18px; }
+  .kv div small { display: block; color: var(--text-secondary); font-size: 11px; }
+  .kv div b { font-weight: 600; word-break: break-word; }
+  .badges { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); font-size: 12px; }
+  .cap { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; }
+  .cap .meter { grid-template-columns: 70px 1fr 250px; }
+  .two-bars { display: grid; gap: 3px; }
+  .two-bars .fill.req { background: #4b4b4b; }
+  .d-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 14px; }
+  .d-hw { display: grid; grid-template-columns: repeat(auto-fit, minmax(520px, 1fr)); gap: 14px; }
+  .d-logs .logs { max-height: 420px; }
+  .err-src { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 10px; }
 
   /* alerts */
   .alert { padding: 8px 10px; border-left: 3px solid var(--neutral); background: var(--surface-2); border-radius: 0 6px 6px 0; margin-bottom: 8px; }
@@ -183,6 +213,37 @@
   </section>
 </main>
 
+<div class="scrim" id="scrim" hidden></div>
+<aside class="drawer" id="drawer" hidden role="dialog" aria-modal="true" aria-labelledby="d-title">
+  <div class="d-head">
+    <span class="swatch" id="d-swatch"></span>
+    <div><h2 id="d-title"></h2><div class="sub" id="d-sub"></div></div>
+    <span id="d-status"></span>
+    <button class="close" id="d-close" aria-label="Close node details">✕</button>
+  </div>
+  <div class="d-body">
+    <div class="panel"><h3 class="sec">Machine</h3><div class="kv" id="d-info"></div><div class="badges" id="d-cond"></div></div>
+    <div class="panel"><h3 class="sec">Capacity · used vs reserved by pods</h3><div class="cap" id="d-cap"></div></div>
+    <div><h3 class="sec">Trends</h3><div class="d-charts" id="d-charts"></div></div>
+    <div class="panel"><h3 class="sec" id="d-pods-title">Pods on this node</h3><div class="scroll" style="max-height:460px"><table id="d-pods"></table></div></div>
+    <div class="d-hw">
+      <div class="panel"><h3 class="sec">Disks</h3><table id="d-disks"></table></div>
+      <div class="panel"><h3 class="sec">Filesystems</h3><table id="d-fs"></table></div>
+      <div class="panel"><h3 class="sec">Network interfaces</h3><table id="d-nics"></table></div>
+      <div class="panel"><h3 class="sec">Temperature sensors</h3><table id="d-sensors"></table></div>
+    </div>
+    <div class="panel d-logs">
+      <div class="toolbar"><h3 class="sec" style="margin:0">Logs from this node</h3>
+        <select id="d-log-src" aria-label="Source"><option value="">All sources</option><option value="pods">Pods</option><option value="talos">Talos system</option></select>
+        <button id="d-log-err" aria-pressed="false">Errors only</button>
+        <button id="d-log-open">Open in log explorer ↓</button>
+      </div>
+      <div id="d-errsrc"></div>
+      <div class="logs" id="d-logs" role="log" aria-label="Log lines from this node, newest first"></div>
+    </div>
+  </div>
+</aside>
+
 <script>
 "use strict";
 const $ = (s, el = document) => el.querySelector(s);
@@ -225,13 +286,16 @@ const byLabel = (res, label) => Object.fromEntries(res.map(x => [x.metric[label]
 const state = { nodes: [], ipToNode: {}, color: {}, win: "1h", pods: [], podSort: "cpu", podBad: false, logErr: false, live: true };
 
 /* ---------- line chart with crosshair tooltip ---------- */
-function lineChart(host, { title, unit, fmt, series, yMax }) {
+function lineChart(host, { title, unit, fmt, series, yMax, legend }) {
   host.replaceChildren();
   const head = el("div", { className: "chart-head" }, el("h3", { textContent: title }), el("span", { className: "unit", textContent: unit }));
+  const legendEl = legend && series.length > 1 ? el("div", { className: "legend" }, ...series.map(s => el("span", {}, el("span", { className: "swatch", style: `background:${s.color}` }), s.name))) : null;
   const tableBtn = el("button", { textContent: "Table", ariaPressed: "false" });
   head.append(tableBtn);
   const box = el("div", { className: "chart" });
-  host.append(head, box);
+  host.append(head);
+  if (legendEl) host.append(legendEl);
+  host.append(box);
   const W = 560, H = 170, L = 44, R = 8, T = 8, B = 20;
   const all = series.flatMap(s => s.points);
   if (!all.length) { box.append(el("div", { className: "empty", textContent: "No data" })); return; }
@@ -292,7 +356,9 @@ function lineChart(host, { title, unit, fmt, series, yMax }) {
     tb.append(r);
   }
   t.append(tb); tbl.append(t); host.append(tbl);
-  tableBtn.onclick = () => { const on = tbl.hidden; tbl.hidden = !on; box.hidden = on; tableBtn.ariaPressed = String(on); };
+  const setTable = on => { tbl.hidden = !on; box.hidden = on; tableBtn.ariaPressed = String(on); host.dataset.table = on ? "1" : ""; };
+  tableBtn.onclick = () => setTable(tbl.hidden);
+  setTable(host.dataset.table === "1");
 }
 function niceMax(v) { if (v <= 0) return 1; const p = 10 ** Math.floor(Math.log10(v)), n = v / p; return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * p; }
 
@@ -374,7 +440,9 @@ async function renderNodes() {
   const host = $("#nodes"); host.replaceChildren();
   for (const n of state.nodes) {
     const N = n.name, ready = m.ready[N] === 1;
-    const card = el("div", { className: "panel" });
+    const card = el("div", { className: "panel node-card", tabIndex: 0, role: "button", ariaLabel: `Open details for node ${N}` });
+    card.onclick = () => openNode(N);
+    card.onkeydown = ev => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); openNode(N); } };
     card.append(el("div", { className: "node-head" },
       el("span", { className: "swatch", style: `background:${state.color[N]}` }),
       el("h3", { textContent: N }),
@@ -406,6 +474,7 @@ async function renderNodes() {
       if (m.gpuPow[N] != null) gm.append(el("div", { className: "meter" }, el("label", { textContent: "Power" }), el("span"), el("span", { className: "val", textContent: `${m.gpuPow[N].toFixed(0)} W` })));
       card.append(g);
     }
+    card.append(el("div", { className: "more", textContent: "Pods, disks, sensors, logs →" }));
     host.append(card);
   }
   const readyCount = Object.values(m.ready).filter(v => v === 1).length;
@@ -462,6 +531,13 @@ async function loadPods() {
   renderProblems();
 }
 
+function nodeCell(node) {
+  const td = el("td");
+  if (!state.nodes.some(n => n.name === node)) { td.textContent = node; return td; }
+  const b = el("button", { className: "linkish", textContent: node, title: `Node details: ${node}` });
+  b.onclick = ev => { ev.stopPropagation(); openNode(node); };
+  td.append(b); return td;
+}
 const POD_COLS = [["ns", "Namespace"], ["pod", "Pod"], ["node", "Node"], ["phase", "Status"], ["cpu", "CPU", "num"], ["mem", "Memory", "num"], ["restarts", "Restarts", "num"]];
 function renderPods() {
   const q = $("#pod-q").value.trim().toLowerCase(), ns = $("#pod-ns").value;
@@ -480,7 +556,7 @@ function renderPods() {
     const status = el("td");
     if (p.problem) status.append(statusEl(p.reason || p.phase !== "Running" ? "critical" : "warning", p.problem)); else status.append(statusEl("good", p.phase));
     const tr = el("tr", { className: "click", title: "Show this pod's logs" },
-      el("td", { textContent: p.ns }), el("td", { className: "trunc", textContent: p.pod }), el("td", { textContent: p.node }), status,
+      el("td", { textContent: p.ns }), el("td", { className: "trunc", textContent: p.pod }), nodeCell(p.node), status,
       el("td", { className: "num", textContent: fmtCores(p.cpu) }), el("td", { className: "num", textContent: fmtBytes(p.mem) }), el("td", { className: "num", textContent: p.restarts }));
     tr.onclick = () => showPodLogs(p);
     return tr;
@@ -613,6 +689,7 @@ async function refreshAll() {
     chip("pods running", running),
     chip("pod problems", bad, bad ? "warning" : "good"),
     chip("alerts firing", alerts ? alerts.length : "?", !alerts ? "serious" : alerts.some(a => a.labels.severity === "critical") ? "critical" : alerts.length ? "warning" : "good"));
+  if (state.openNode) await guard("node detail", renderNodeDetail(state.openNode));
   $("#updated").textContent = errors.length ? `⚠ ${errors.join(" · ")}` : `updated ${fmtTime(Date.now())}`;
 }
 
@@ -624,7 +701,256 @@ $("#log-live").onclick = e => { state.live = !state.live; e.target.ariaPressed =
 for (const id of ["#log-src", "#log-ns", "#log-node"]) $(id).onchange = loadLogs;
 let deb; for (const id of ["#log-q", "#log-pod"]) $(id).oninput = () => { clearTimeout(deb); deb = setTimeout(loadLogs, 350); };
 
-refreshAll();
+/* ---------- node detail drawer ---------- */
+const NIC = 'device!~"lo|veth.*|cni.*|flannel.*|cali.*|lxc.*|kube.*|docker.*|br-.*|tunl.*|vxlan.*"';
+const DISK = 'device!~"loop.*|dm-.*|ram.*|zram.*|nbd.*|sr.*|md.*"';
+const D_SLOTS = ["var(--series-1)", "var(--series-2)", "var(--series-3)", "var(--series-4)", "var(--series-5)", "var(--series-6)"];
+async function promAll(Q) { const k = Object.keys(Q), r = await Promise.all(k.map(x => prom(Q[x]).catch(() => []))); return Object.fromEntries(k.map((x, i) => [x, r[i]])); }
+const one = res => res.length ? +res[0].value[1] : null;
+const pct = (a, b) => a != null && b ? 100 * a / b : null;
+function table(host, cols, rows, empty) {
+  const hr = el("tr", {}, ...cols.map(([label, cls]) => el("th", { className: cls || "", textContent: label, scope: "col" })));
+  const tb = el("tbody");
+  for (const r of rows) tb.append(r instanceof HTMLElement ? r : el("tr", {}, ...r.map((v, i) => v instanceof HTMLElement ? v : el("td", { className: cols[i][1] || "", textContent: v ?? "–" }))));
+  if (!rows.length) tb.append(el("tr", {}, el("td", { colSpan: cols.length, className: "empty", textContent: empty || "Nothing to show" })));
+  host.replaceChildren(el("thead", {}, hr), tb);
+}
+// live problems first, then healthy pods, stale Failed pods last
+const podRank = p => p.reason || p.problem === "NotReady" ? 0 : p.recent ? 1 : p.phase === "Pending" ? 2 : p.phase === "Failed" || p.phase === "Unknown" ? 4 : 3;
+function statusTd(kind, text) { const td = el("td"); td.append(statusEl(kind, text)); return td; }
+
+let lastFocus = null;
+function openNode(name) { if (location.hash !== `#node=${encodeURIComponent(name)}`) location.hash = `node=${encodeURIComponent(name)}`; else showNodeFromHash(); }
+function closeNode() {
+  state.openNode = null; $("#drawer").hidden = true; $("#scrim").hidden = true; document.body.style.overflow = "";
+  if (location.hash.startsWith("#node=")) history.replaceState(null, "", location.pathname + location.search);
+  if (lastFocus) lastFocus.focus();
+}
+async function showNodeFromHash() {
+  const m = location.hash.match(/^#node=(.+)$/);
+  if (!m) { if (state.openNode) closeNode(); return; }
+  const name = decodeURIComponent(m[1]);
+  if (!state.nodes.length) await loadNodes().catch(() => {});
+  if (!state.nodes.some(n => n.name === name)) return closeNode();
+  if (state.openNode !== name) { for (const c of $("#d-charts").children) c.dataset.table = ""; $("#drawer").scrollTop = 0; }
+  if ($("#drawer").hidden) lastFocus = document.activeElement;
+  state.openNode = name;
+  $("#drawer").hidden = false; $("#scrim").hidden = false; document.body.style.overflow = "hidden";
+  $("#d-close").focus();
+  await renderNodeDetail(name).catch(e => { $("#d-sub").textContent = `⚠ ${e.message}`; });
+}
+
+async function renderNodeDetail(name) {
+  const n = state.nodes.find(x => x.name === name); if (!n) return;
+  const I = `instance="${n.ip}:9100"`, N = `node="${name}"`;
+  const live = 'on (namespace, pod) group_left () (max by (namespace, pod) (kube_pod_status_phase{phase=~"Running|Pending"}) == 1)';
+  $("#d-swatch").style.background = state.color[name];
+  $("#d-title").textContent = name;
+  const r = await promAll({
+    dmi: `node_dmi_info{${I}}`, uname: `node_uname_info{${I}}`, role: `kube_node_role{${N}}`, info: `kube_node_info{${N}}`,
+    cond: `kube_node_status_condition{${N},status="true"} == 1`, alloc: `kube_node_status_allocatable{${N}}`, created: `kube_node_created{${N}}`,
+    reqCpu: `sum(kube_pod_container_resource_requests{${N},resource="cpu"} * ${live})`,
+    reqMem: `sum(kube_pod_container_resource_requests{${N},resource="memory"} * ${live})`,
+    limMem: `sum(kube_pod_container_resource_limits{${N},resource="memory"} * ${live})`,
+    podReqCpu: `sum by (namespace, pod) (kube_pod_container_resource_requests{${N},resource="cpu"})`,
+    podReqMem: `sum by (namespace, pod) (kube_pod_container_resource_requests{${N},resource="memory"})`,
+    usedCpu: `sum(rate(node_cpu_seconds_total{${I},mode!="idle"}[2m]))`, cores: `count(node_cpu_seconds_total{${I},mode="idle"})`,
+    memTotal: `node_memory_MemTotal_bytes{${I}}`, memAvail: `node_memory_MemAvailable_bytes{${I}}`,
+    swap: `node_memory_SwapTotal_bytes{${I}} - node_memory_SwapFree_bytes{${I}}`, up: `time() - node_boot_time_seconds{${I}}`,
+    load: `node_load1{${I}}`, load5: `node_load5{${I}}`, load15: `node_load15{${I}}`,
+    fsSize: `node_filesystem_size_bytes{${I},fstype!~"tmpfs|overlay|squashfs|rootfs|ramfs|nsfs|devtmpfs"}`,
+    fsAvail: `node_filesystem_avail_bytes{${I},fstype!~"tmpfs|overlay|squashfs|rootfs|ramfs|nsfs|devtmpfs"}`,
+    disk: `node_disk_info{${I},${DISK}}`,
+    dRead: `rate(node_disk_read_bytes_total{${I},${DISK}}[2m])`, dWrite: `rate(node_disk_written_bytes_total{${I},${DISK}}[2m])`,
+    dBusy: `100 * rate(node_disk_io_time_seconds_total{${I},${DISK}}[2m])`,
+    nicRx: `rate(node_network_receive_bytes_total{${I},${NIC}}[2m])`, nicTx: `rate(node_network_transmit_bytes_total{${I},${NIC}}[2m])`,
+    nicSpeed: `node_network_speed_bytes{${I},${NIC}}`, nicInfo: `node_network_info{${I},${NIC}}`,
+    nicErr: `rate(node_network_receive_errs_total{${I},${NIC}}[5m]) + rate(node_network_transmit_errs_total{${I},${NIC}}[5m])`,
+    temp: `node_hwmon_temp_celsius{${I}}`, tempLabel: `node_hwmon_sensor_label{${I}}`, chip: `node_hwmon_chip_names{${I}}`,
+    tempCrit: `node_hwmon_temp_crit_celsius{${I}}`,
+    gpu: `nvidia_smi_gpu_info{${N}}`,
+  });
+
+  // header + machine facts
+  const ready = r.cond.some(x => x.metric.condition === "Ready");
+  $("#d-status").replaceChildren(ready ? statusEl("good", "Ready") : statusEl("critical", "Not ready"));
+  const dmi = r.dmi[0]?.metric || {}, info = r.info[0]?.metric || {};
+  const oem = v => v && !/to be filled|default string|^o\.e\.m/i.test(v) ? v : "";
+  const machine = [oem(dmi.system_vendor), oem(dmi.product_name)].filter(Boolean).join(" ") || [oem(dmi.board_vendor), dmi.board_name].filter(Boolean).join(" ");
+  $("#d-sub").textContent = [r.role.map(x => x.metric.role).join(", ") || "worker", n.ip, machine].filter(Boolean).join(" · ");
+  const memTotal = one(r.memTotal), cores = one(r.cores);
+  const facts = [
+    ["Hostname (Talos)", r.uname[0]?.metric.nodename], ["Machine", machine || "–"], ["Motherboard", [oem(dmi.board_vendor), dmi.board_name].filter(Boolean).join(" ")],
+    ["BIOS", [dmi.bios_vendor, dmi.bios_version, dmi.bios_date].filter(Boolean).join(" · ")], ["CPU threads", cores], ["Memory", fmtBytes(memTotal)],
+    ["OS", info.os_image], ["Kernel", info.kernel_version], ["Kubelet", info.kubelet_version], ["Container runtime", info.container_runtime_version],
+    ["Pod CIDR", info.pod_cidr], ["Uptime", fmtDur(one(r.up))], ["Load 1 / 5 / 15", [r.load, r.load5, r.load15].map(x => one(x)?.toFixed(2) ?? "–").join(" / ")],
+    ["Swap used", fmtBytes(one(r.swap))], ["Joined cluster", r.created[0] ? new Date(+r.created[0].value[1] * 1000).toLocaleDateString() : "–"],
+  ];
+  if (r.gpu[0]) facts.push(["GPU", `${r.gpu[0].metric.name} · driver ${r.gpu[0].metric.driver_version} · CUDA ${r.gpu[0].metric.cuda_version}`]);
+  $("#d-info").replaceChildren(...facts.map(([k, v]) => el("div", {}, el("small", { textContent: k }), el("b", { textContent: v || "–" }))));
+  const condEls = r.cond.filter(x => x.metric.condition !== "Ready").map(x => el("span", { className: "badge" }, statusEl("critical", x.metric.condition)));
+  $("#d-cond").replaceChildren(ready ? el("span", { className: "badge" }, statusEl("good", "Ready")) : el("span", { className: "badge" }, statusEl("critical", "NotReady")),
+    ...(condEls.length ? condEls : [el("span", { className: "badge" }, statusEl("good", "No memory, disk or PID pressure"))]));
+
+  // capacity: actual usage vs pod requests vs allocatable
+  const alloc = Object.fromEntries(r.alloc.map(x => [x.metric.resource, +x.value[1]]));
+  const podsHere = state.pods.filter(p => p.node === name && p.phase !== "Succeeded" && p.phase !== "Failed");
+  const capRow = (label, used, req, total, fmt, note) => {
+    const uP = pct(used, total), rP = pct(req, total), lv = level(Math.max(uP ?? 0, rP ?? 0), 80, 95);
+    const usedFill = el("div", { className: "fill", style: `width:${Math.min(100, uP ?? 0)}%` }), reqFill = el("div", { className: "fill req", style: `width:${Math.min(100, rP ?? 0)}%` });
+    if (lv !== "good") usedFill.style.background = `var(--${lv})`;
+    const val = el("span", { className: "val" });
+    val.append(el("div", { textContent: `used ${fmt(used)} (${fmtPct(uP)})` }), el("div", { className: "meta", textContent: req == null ? note || "" : `reserved ${fmt(req)} (${fmtPct(rP)}) of ${fmt(total)}` }));
+    return el("div", { className: "meter" }, el("label", { textContent: label }),
+      el("div", { className: "two-bars", role: "img", ariaLabel: `${label}: used ${fmtPct(uP)}, reserved ${fmtPct(rP)}` }, el("div", { className: "track" }, usedFill), el("div", { className: "track" }, reqFill)), val);
+  };
+  const limMem = one(r.limMem);
+  $("#d-cap").replaceChildren(
+    el("div", { className: "meters" },
+      capRow("CPU", one(r.usedCpu), one(r.reqCpu), alloc.cpu, v => v == null ? "–" : `${v.toFixed(2)} c`),
+      capRow("Memory", memTotal != null && one(r.memAvail) != null ? memTotal - one(r.memAvail) : null, one(r.reqMem), alloc.memory, fmtBytes),
+      capRow("Pods", podsHere.length, null, alloc.pods, v => v == null ? "–" : String(Math.round(v)), `${podsHere.length} of ${alloc.pods ?? "?"} pod slots`)),
+    el("div", { className: "meta", style: "align-self:center" },
+      el("div", { textContent: "Top bar: real usage. Bottom bar: what pods reserve (requests); the scheduler places pods by reservations, not by usage." }),
+      el("div", { style: "margin-top:6px", textContent: `Memory limits of running pods: ${fmtBytes(limMem)}${limMem && alloc.memory ? ` (${fmtPct(100 * limMem / alloc.memory)} of allocatable${limMem > alloc.memory ? ", overcommitted" : ""})` : ""}` })));
+
+  // pods on this node
+  const preq = (res) => Object.fromEntries(res.map(x => [`${x.metric.namespace}/${x.metric.pod}`, +x.value[1]]));
+  const rc = preq(r.podReqCpu), rm = preq(r.podReqMem);
+  const rows = state.pods.filter(p => p.node === name && p.phase !== "Succeeded").sort((a, b) => podRank(a) - podRank(b) || b.cpu - a.cpu).map(p => {
+    const k = `${p.ns}/${p.pod}`;
+    const tr = el("tr", { className: "click", title: "Show this pod's logs" },
+      el("td", { textContent: p.ns }), el("td", { className: "trunc", textContent: p.pod }),
+      p.problem ? statusTd(p.reason || p.phase !== "Running" ? "critical" : "warning", p.problem) : statusTd("good", p.phase),
+      el("td", { className: "num", textContent: fmtCores(p.cpu) }), el("td", { className: "num meta", textContent: rc[k] ? fmtCores(rc[k]) : "none" }),
+      el("td", { className: "num", textContent: fmtBytes(p.mem) }), el("td", { className: "num meta", textContent: rm[k] ? fmtBytes(rm[k]) : "none" }),
+      el("td", { className: "num", textContent: p.restarts }));
+    tr.onclick = () => { closeNode(); showPodLogs(p); };
+    return tr;
+  });
+  $("#d-pods-title").textContent = `Pods on this node · ${rows.length}`;
+  table($("#d-pods"), [["Namespace"], ["Pod"], ["Status"], ["CPU", "num"], ["CPU req.", "num"], ["Memory", "num"], ["Mem req.", "num"], ["Restarts", "num"]], rows, "No pods");
+
+  // hardware tables
+  const byDev = res => Object.fromEntries(res.map(x => [x.metric.device, +x.value[1]]));
+  const dR = byDev(r.dRead), dW = byDev(r.dWrite), dB = byDev(r.dBusy);
+  const lhVols = r.disk.filter(x => x.metric.model === "VIRTUAL-DISK"); // Longhorn volumes attached over iSCSI
+  table($("#d-disks"), [["Device"], ["Model"], ["Type"], ["Read", "num"], ["Write", "num"], ["Busy", "num"]],
+    r.disk.filter(x => x.metric.model !== "VIRTUAL-DISK").sort((a, b) => a.metric.device.localeCompare(b.metric.device)).map(x => {
+      const d = x.metric.device, busy = dB[d], lv = level(busy, 60, 90);
+      return [d, x.metric.model || "–", x.metric.rotational === "1" ? "HDD" : d.startsWith("nvme") ? "NVMe" : "SSD", fmtRate(dR[d]), fmtRate(dW[d]),
+        lv && lv !== "good" ? (() => { const td = el("td", { className: "num" }); td.append(statusEl(lv, fmtPct(busy))); return td; })() : fmtPct(busy)];
+    }), "No disk metrics");
+  if (lhVols.length) {
+    const io = lhVols.reduce((a, x) => a + (dR[x.metric.device] || 0) + (dW[x.metric.device] || 0), 0);
+    $("#d-disks").append(el("caption", { className: "meta", style: "caption-side:bottom; text-align:left; padding-top:8px", textContent: `+ ${lhVols.length} Longhorn volumes attached on this node (iSCSI), ${fmtRate(io)} combined I/O` }));
+  }
+  const avail = Object.fromEntries(r.fsAvail.map(x => [x.metric.mountpoint, +x.value[1]]));
+  table($("#d-fs"), [["Mount"], ["Device"], ["Type"], ["Size", "num"], ["Used", "num"], ["Use", "num"]],
+    r.fsSize.filter(x => +x.value[1] > 0).sort((a, b) => a.metric.mountpoint.localeCompare(b.metric.mountpoint)).map(x => {
+      const size = +x.value[1], used = size - (avail[x.metric.mountpoint] ?? size), p = 100 * used / size, lv = level(p, 80, 90);
+      return [x.metric.mountpoint, x.metric.device, x.metric.fstype, fmtBytes(size), fmtBytes(used), lv !== "good" ? (() => { const td = el("td", { className: "num" }); td.append(statusEl(lv, fmtPct(p))); return td; })() : fmtPct(p)];
+    }), "No filesystems");
+  const rx = byDev(r.nicRx), tx = byDev(r.nicTx), sp = byDev(r.nicSpeed), er = byDev(r.nicErr);
+  const ninfo = Object.fromEntries(r.nicInfo.map(x => [x.metric.device, x.metric]));
+  table($("#d-nics"), [["Interface"], ["State"], ["Link", "num"], ["Received", "num"], ["Sent", "num"], ["Errors/s", "num"]],
+    Object.keys(rx).filter(d => ninfo[d]?.operstate === "up" || rx[d] + tx[d] > 0 || sp[d] > 0).sort((a, b) => (rx[b] + tx[b]) - (rx[a] + tx[a])).map(d => {
+      const st = ninfo[d]?.operstate || "?", speed = sp[d] > 0 ? `${Math.round(sp[d] * 8 / 1e6) >= 1000 ? `${sp[d] * 8 / 1e9} Gb/s` : `${Math.round(sp[d] * 8 / 1e6)} Mb/s`}` : "–";
+      return [d, st === "up" ? statusTd("good", "up") : statusTd(st === "down" ? "critical" : "warning", st), speed, fmtRate(rx[d]), fmtRate(tx[d]),
+        er[d] > 0 ? statusTd("warning", er[d].toFixed(2)) : "0"];
+    }), "No interfaces");
+  const hiddenNics = Object.keys(rx).filter(d => !(ninfo[d]?.operstate === "up" || rx[d] + tx[d] > 0 || sp[d] > 0));
+  if (hiddenNics.length) $("#d-nics").append(el("caption", { className: "meta", style: "caption-side:bottom; text-align:left; padding-top:8px", textContent: `+ ${hiddenNics.length} inactive virtual interfaces hidden (${hiddenNics.join(", ")})` }));
+  const chipName = Object.fromEntries(r.chip.map(x => [x.metric.chip, x.metric.chip_name]));
+  const tLabel = Object.fromEntries(r.tempLabel.map(x => [`${x.metric.chip}/${x.metric.sensor}`, x.metric.label]));
+  const tCrit = Object.fromEntries(r.tempCrit.map(x => [`${x.metric.chip}/${x.metric.sensor}`, +x.value[1]]));
+  const sensorName = m => `${chipName[m.chip] || m.chip.replace(/^platform_|^pci0000:00_/, "")} · ${tLabel[`${m.chip}/${m.sensor}`] || m.sensor}`;
+  table($("#d-sensors"), [["Sensor"], ["Temp", "num"], ["Critical at", "num"]],
+    r.temp.sort((a, b) => +b.value[1] - +a.value[1]).map(x => {
+      const v = +x.value[1], crit = tCrit[`${x.metric.chip}/${x.metric.sensor}`], lv = crit ? level(v, crit - 15, crit - 5) : level(v, 75, 88);
+      return [sensorName(x.metric), lv !== "good" ? (() => { const td = el("td", { className: "num" }); td.append(statusEl(lv, `${v.toFixed(0)} °C`)); return td; })() : `${v.toFixed(0)} °C`, crit ? `${crit.toFixed(0)} °C` : "–"];
+    }), "No sensors exposed");
+
+  // trends for this node
+  const winS = WIN_S[state.win];
+  const range = q => promRange(q, winS).catch(() => []);
+  const pts = res => res ? res.values.map(([t, v]) => [t * 1000, +v]) : [];
+  const [modes, used, cache, nrx, ntx, drd, dwr, temps, gutil, gmem] = await Promise.all([
+    range(`100 * sum by (mode) (rate(node_cpu_seconds_total{${I},mode!="idle"}[2m])) / scalar(count(node_cpu_seconds_total{${I},mode="idle"}))`),
+    range(`node_memory_MemTotal_bytes{${I}} - node_memory_MemAvailable_bytes{${I}}`),
+    range(`node_memory_Cached_bytes{${I}} + node_memory_Buffers_bytes{${I}}`),
+    range(`sum(rate(node_network_receive_bytes_total{${I},${NIC}}[2m]))`), range(`sum(rate(node_network_transmit_bytes_total{${I},${NIC}}[2m]))`),
+    range(`sum(rate(node_disk_read_bytes_total{${I},${DISK}}[2m]))`), range(`sum(rate(node_disk_written_bytes_total{${I},${DISK}}[2m]))`),
+    range(`node_hwmon_temp_celsius{${I}}`),
+    r.gpu[0] ? range(`100 * nvidia_smi_utilization_gpu_ratio{${N}}`) : [], r.gpu[0] ? range(`100 * nvidia_smi_memory_used_bytes{${N}} / nvidia_smi_memory_total_bytes{${N}}`) : [],
+  ]);
+  // CPU: user / system / iowait / everything else, summed per timestamp
+  const groups = { user: [], system: [], iowait: [], other: [] }, acc = {};
+  for (const s of modes) { const g = groups[s.metric.mode] ? s.metric.mode : "other"; for (const [t, v] of s.values) { acc[g] ??= {}; acc[g][t] = (acc[g][t] || 0) + +v; } }
+  const cpuSeries = Object.keys(groups).filter(g => acc[g]).map((g, i) => ({ name: g, color: D_SLOTS[i], points: Object.entries(acc[g]).map(([t, v]) => [t * 1000, v]).sort((a, b) => a[0] - b[0]) }));
+  const host = $("#d-charts");
+  const defs = [
+    ["cpu", { title: "CPU by type", unit: "% of all cores", fmt: v => `${v.toFixed(0)}%`, series: cpuSeries }],
+    ["mem", { title: "Memory", unit: "bytes", fmt: fmtBytes, yMax: memTotal || null, series: [{ name: "Used by processes", color: D_SLOTS[0], points: pts(used[0]) }, { name: "Page cache", color: D_SLOTS[1], points: pts(cache[0]) }] }],
+    ["net", { title: "Network", unit: "bytes/s, physical NICs", fmt: fmtRate, series: [{ name: "Received", color: D_SLOTS[0], points: pts(nrx[0]) }, { name: "Sent", color: D_SLOTS[1], points: pts(ntx[0]) }] }],
+    ["disk", { title: "Disk I/O", unit: "bytes/s, all disks", fmt: fmtRate, series: [{ name: "Read", color: D_SLOTS[0], points: pts(drd[0]) }, { name: "Written", color: D_SLOTS[1], points: pts(dwr[0]) }] }],
+    ["temp", { title: "Temperatures", unit: "°C, hottest sensors", fmt: v => `${v.toFixed(0)}°`, series: temps.sort((a, b) => +b.values.at(-1)[1] - +a.values.at(-1)[1]).slice(0, 6).sort((a, b) => sensorName(a.metric).localeCompare(sensorName(b.metric))).map((s, i) => ({ name: sensorName(s.metric), color: D_SLOTS[i], points: pts(s) })) }],
+  ];
+  if (r.gpu[0]) defs.push(["gpu", { title: "GPU", unit: "%", fmt: v => `${v.toFixed(0)}%`, yMax: 100, series: [{ name: "Utilization", color: D_SLOTS[0], points: pts(gutil[0]) }, { name: "VRAM used", color: D_SLOTS[1], points: pts(gmem[0]) }] }]);
+  for (const [id, opts] of defs) {
+    let panel = host.querySelector(`[data-dchart="${id}"]`);
+    if (!panel) { panel = el("div", { className: "panel" }); panel.dataset.dchart = id; host.append(panel); }
+    lineChart(panel, { ...opts, legend: true });
+  }
+  for (const p of [...host.children]) if (!defs.some(([id]) => id === p.dataset.dchart)) p.remove();
+
+  await loadNodeLogs(name);
+}
+
+async function loadNodeLogs(name) {
+  const src = $("#d-log-src").value;
+  const f = [{ range: { "@timestamp": { gte: `now-${state.win}` } } }, { bool: { minimum_should_match: 1, should: [{ term: { "tower.node": name } }, { term: { "kubernetes.node.name": name } }] } }];
+  if (src === "pods") f.push({ exists: { field: "kubernetes.pod.name" } }); else if (src === "talos") f.push({ term: { tags: "talos" } });
+  if (state.dLogErr) f.push(ERROR_Q);
+  try {
+    const res = await es({
+      size: 120, track_total_hits: true, sort: [{ "@timestamp": "desc" }],
+      _source: ["@timestamp", "message", "kubernetes.namespace", "kubernetes.pod.name", "kubernetes.container.name", "kubernetes.node.name", "tower.node", "tags", "talos", "log.level", "agent.name"],
+      query: { bool: { filter: f } },
+      aggs: { err: { filter: ERROR_Q, aggs: { pods: { terms: { field: "kubernetes.pod.name", size: 6 } }, svc: { terms: { field: "talos.talos-service", size: 6 } } } } },
+    });
+    const e = res.aggregations.err, srcs = [...e.pods.buckets.map(b => [b.key, b.doc_count, "pod"]), ...e.svc.buckets.map(b => [`talos/${b.key}`, b.doc_count, "talos"])].sort((a, b) => b[1] - a[1]).slice(0, 8);
+    const box = $("#d-errsrc");
+    box.replaceChildren(el("div", { className: "meta", textContent: `${res.hits.total.value.toLocaleString()} lines in window · ${e.doc_count.toLocaleString()} error-like${srcs.length ? " · noisiest error sources:" : ""}` }));
+    if (srcs.length) box.append(el("div", { className: "err-src" }, ...srcs.map(([k, c, kind]) => {
+      const b = el("button", { className: "badge", title: "Filter the node's logs on this source" }, statusEl("critical", ""), `${k} · ${c.toLocaleString()}`);
+      b.onclick = () => { if (kind === "pod") { const p = state.pods.find(x => x.pod === k); closeNode(); showPodLogs(p || { ns: "", pod: k }); } else { $("#d-log-src").value = "talos"; state.dLogErr = true; $("#d-log-err").ariaPressed = "true"; loadNodeLogs(name); } };
+      return b;
+    })));
+    const list = $("#d-logs"), open = new Set([...list.querySelectorAll(".log.open")].map(x => x.dataset.id));
+    list.replaceChildren(...res.hits.hits.map(h => logRow(h, open)));
+    if (!res.hits.hits.length) list.append(el("div", { className: "empty", textContent: "No log lines match." }));
+  } catch (err) {
+    $("#d-logs").replaceChildren(el("div", { className: "err-banner", textContent: `Cannot query Elasticsearch: ${err.message}` }));
+  }
+}
+
+$("#d-close").onclick = closeNode;
+$("#scrim").onclick = closeNode;
+document.addEventListener("keydown", ev => { if (ev.key === "Escape" && state.openNode) closeNode(); });
+$("#drawer").addEventListener("keydown", ev => { // keep Tab inside the dialog
+  if (ev.key !== "Tab") return;
+  const f = [...$("#drawer").querySelectorAll("button, select, input, [tabindex='0']")].filter(x => !x.closest("[hidden]"));
+  if (!f.length) return;
+  if (ev.shiftKey && document.activeElement === f[0]) { ev.preventDefault(); f[f.length - 1].focus(); }
+  else if (!ev.shiftKey && document.activeElement === f[f.length - 1]) { ev.preventDefault(); f[0].focus(); }
+});
+$("#d-log-src").onchange = () => loadNodeLogs(state.openNode);
+$("#d-log-err").onclick = e => { state.dLogErr = !state.dLogErr; e.target.ariaPressed = String(state.dLogErr); loadNodeLogs(state.openNode); };
+$("#d-log-open").onclick = () => { const n = state.openNode; closeNode(); $("#log-node").value = n; $("#log-ns").value = ""; $("#log-pod").value = ""; $("#log-src").value = $("#d-log-src").value === "talos" ? "talos-service" : $("#d-log-src").value; loadLogs(); $("#h-logs").scrollIntoView({ behavior: "smooth" }); };
+window.addEventListener("hashchange", showNodeFromHash);
+
+refreshAll().then(showNodeFromHash);
 setInterval(refreshAll, 15000);
 setInterval(() => { if (state.live && !document.hidden) loadLogs(); }, 5000);
 </script>

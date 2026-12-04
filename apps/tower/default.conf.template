@@ -3,6 +3,7 @@
 server {
     listen 8080;
     server_tokens off;
+    access_log off;   # la page interroge l'API toutes les 5 s : ces lignes noieraient les logs qu'elle affiche
     root /usr/share/nginx/html;
 
     auth_basic "Tower Control";
