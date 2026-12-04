@@ -108,7 +108,7 @@ spec:
             paths:
               - /var/log/containers/*-${data.kubernetes.container.id}.log
             parsers:
-              - container: ~
+              - container: { stream: all }   # "~" se perd en route (null) -> parser invalide
             prospector.scanner.symlinks: true
     filebeat.inputs:
       # Logs des services Talos (machined, kubelet, etcd, containerd...) : talos/patches/logging.yaml
