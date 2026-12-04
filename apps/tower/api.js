@@ -102,6 +102,97 @@ function summarize(kind, o) {
   };
 }
 
+/* ---------- pods: detail and move to another node ---------- */
+const HOST = "kubernetes.io/hostname";
+const nodeReady = n => (n.status?.conditions || []).some(c => c.type === "Ready" && c.status === "True");
+const isRWO = pvc => !(pvc.spec?.accessModes || []).some(m => m === "ReadWriteMany" || m === "ReadOnlyMany");
+// Why the pod's workload cannot go to `node` (no node: reasons that hold for every node). Empty = it can.
+function moveBlockers(pod, owner, node) {
+  const spec = pod.spec, why = [];
+  if (owner?.kind === "daemonsets") why.push("A DaemonSet runs one pod on every node");
+  else if (!["deployments", "statefulsets"].includes(owner?.kind)) why.push("Only pods of a Deployment or StatefulSet can be moved");
+  const host = (spec.volumes || []).filter(v => v.hostPath).map(v => v.name);
+  if (host.length) why.push(`hostPath volume ${host.join(", ")} keeps its data on ${spec.nodeName}`);
+  if (spec.affinity?.nodeAffinity?.requiredDuringSchedulingIgnoredDuringExecution) why.push("Required node affinity in its manifest: change it in git");
+  if (!node) return why;
+  if (node.metadata.name === spec.nodeName) why.push("Runs there now");
+  if (!nodeReady(node)) why.push("Node not Ready");
+  if (node.spec?.unschedulable) why.push("Node cordoned");
+  const labels = node.metadata.labels || {};
+  for (const [k, v] of Object.entries(spec.nodeSelector || {})) if (k !== HOST && labels[k] !== v) why.push(`Needs node label ${k}=${v}`);
+  for (const c of spec.containers) for (const r of Object.keys(c.resources?.requests || {}))
+    if (r.includes("/") && !(Number(node.status?.allocatable?.[r]) > 0)) why.push(`Node has no ${r}`);
+  return [...new Set(why)];
+}
+function describePod(pod, { owner, pvcs = {}, services = [], ingresses = [], events = [], nodes = [] }) {
+  const m = pod.metadata, spec = pod.spec, st = pod.status || {};
+  const cs = Object.fromEntries((st.containerStatuses || []).map(c => [c.name, c]));
+  const mounts = {};
+  for (const c of spec.containers) for (const vm of c.volumeMounts || []) (mounts[vm.name] ||= []).push(`${c.name}:${vm.mountPath}${vm.readOnly ? " (ro)" : ""}`);
+  const labels = m.labels || {};
+  const svcs = services.filter(s => s.spec.selector && Object.keys(s.spec.selector).length && Object.entries(s.spec.selector).every(([k, v]) => labels[k] === v)).map(s => ({
+    name: s.metadata.name, type: s.spec.type, clusterIP: s.spec.clusterIP,
+    ports: (s.spec.ports || []).map(p => ({ name: p.name, port: p.port, targetPort: p.targetPort, nodePort: p.nodePort, protocol: p.protocol })),
+    ingresses: ingresses.flatMap(i => (i.spec.rules || []).flatMap(r => (r.http?.paths || []).filter(p => p.backend?.service?.name === s.metadata.name)
+      .map(p => ({ name: i.metadata.name, url: `${(i.spec.tls || []).some(t => (t.hosts || []).includes(r.host)) ? "https" : "http"}://${r.host || "*"}${p.path || "/"}` })))),
+  }));
+  const own = owner?.obj;
+  return {
+    name: m.name, ns: m.namespace, node: spec.nodeName, ip: st.podIP, hostIP: st.hostIP, phase: st.phase, started: st.startTime, qos: st.qosClass,
+    serviceAccount: spec.serviceAccountName, hostNetwork: !!spec.hostNetwork,
+    conditions: (st.conditions || []).map(c => ({ type: c.type, status: c.status, reason: c.reason })),
+    containers: spec.containers.map(c => ({
+      name: c.name, image: c.image, ready: !!cs[c.name]?.ready, restarts: cs[c.name]?.restartCount || 0,
+      state: Object.keys(cs[c.name]?.state || {})[0] || "unknown", reason: Object.values(cs[c.name]?.state || {})[0]?.reason,
+      ports: (c.ports || []).map(p => ({ name: p.name, port: p.containerPort, hostPort: p.hostPort, protocol: p.protocol || "TCP" })),
+      requests: c.resources?.requests || {}, limits: c.resources?.limits || {},
+    })),
+    volumes: (spec.volumes || []).filter(v => !v.projected?.sources?.some(s => s.serviceAccountToken)).map(v => {
+      const type = Object.keys(v).find(k => k !== "name"), claim = v.persistentVolumeClaim?.claimName, pvc = claim && pvcs[claim];
+      return { name: v.name, type, source: claim || v.hostPath?.path || v.configMap?.name || v.secret?.secretName || v.nfs?.server && `${v.nfs.server}:${v.nfs.path}` || "",
+        mounts: mounts[v.name] || [],
+        pvc: pvc ? { phase: pvc.status?.phase, capacity: pvc.status?.capacity?.storage || pvc.spec?.resources?.requests?.storage, storageClass: pvc.spec?.storageClassName,
+          accessModes: pvc.spec?.accessModes || [], volume: pvc.spec?.volumeName } : claim ? { phase: "Missing" } : null };
+    }),
+    services: svcs,
+    events: events.map(e => ({ type: e.type, reason: e.reason, message: e.message, count: e.count || e.series?.count || 1, last: e.lastTimestamp || e.eventTime || e.metadata.creationTimestamp }))
+      .sort((a, b) => String(b.last).localeCompare(String(a.last))).slice(0, 20),
+    owner: owner ? { kind: owner.kind, name: owner.name, ...(own ? summarize(owner.kind, own) : {}), pinned: own?.spec?.template?.spec?.nodeSelector?.[HOST] || null } : null,
+    moveBlockers: moveBlockers(pod, owner, null),
+    nodes: nodes.map(n => ({ name: n.metadata.name, ready: nodeReady(n), current: n.metadata.name === spec.nodeName, blockers: moveBlockers(pod, owner, n).filter(b => !moveBlockers(pod, owner, null).includes(b)) })),
+  };
+}
+
+async function ownerOf(pod) {
+  const ref = (pod.metadata.ownerReferences || []).find(o => o.controller), ns = pod.metadata.namespace;
+  if (!ref) return null;
+  let kind = { StatefulSet: "statefulsets", DaemonSet: "daemonsets", ReplicaSet: "replicasets" }[ref.kind] || ref.kind, name = ref.name;
+  if (kind === "replicasets") {
+    const rs = await k8s("GET", `/apis/apps/v1/namespaces/${ns}/replicasets/${name}`);
+    const d = rs.status === 200 && (rs.json.metadata.ownerReferences || []).find(o => o.controller && o.kind === "Deployment");
+    if (d) { kind = "deployments"; name = d.name; }
+  }
+  const r = KINDS[kind] ? await k8s("GET", `/apis/apps/v1/namespaces/${ns}/${kind}/${name}`) : null;
+  return { kind, name, obj: r?.status === 200 ? r.json : null };
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function moveWorkload(ns, owner, to, rwo, podName) {
+  const path = `/apis/apps/v1/namespaces/${ns}/${owner.kind}/${owner.name}`, o = owner.obj;
+  const merge = body => k8s("PATCH", path, body, "application/merge-patch+json").then(k8sOk);
+  const template = { template: { spec: { nodeSelector: { [HOST]: to } } } }, n = o.spec.replicas ?? 1;
+  if (owner.kind === "deployments" && rwo && n > 0 && (o.spec.strategy?.type || "RollingUpdate") === "RollingUpdate") {
+    // a ReadWriteOnce volume can't attach on the new node while the old pod holds it, and a rolling update keeps
+    // the old pod until the new one is ready: stop, move, start (what a Recreate rollout does)
+    const gen = (await merge({ spec: { replicas: 0, ...template } })).metadata.generation;
+    for (let i = 0; i < 20; i++) { const d = k8sOk(await k8s("GET", path)); if (d.status?.observedGeneration >= gen) break; await sleep(500); }
+    await merge({ spec: { replicas: n } });
+    return "stopped, moved, started";
+  }
+  await merge({ spec: template });
+  if (owner.kind === "statefulsets" && o.spec.updateStrategy?.type === "OnDelete") await k8s("DELETE", `/api/v1/namespaces/${ns}/pods/${podName}`);
+  return "rolling update";
+}
+
 /* ---------- Kubernetes client ---------- */
 let agent;
 function k8s(method, path, body, contentType = "application/json") {
@@ -316,6 +407,36 @@ async function route(req, res) {
       audit(who, "delete", target); return send(res, 200, {});
     }
   }
+  // GET /api/tower/pods/<ns>/<name>: everything the pod detail shows
+  if (parts[0] === "pods" && parts.length >= 3 && m !== "DELETE") {
+    const [, ns, name, action] = parts; seg(ns); seg(name);
+    const pod = k8sOk(await k8s("GET", `/api/v1/namespaces/${ns}/pods/${name}`)), owner = await ownerOf(pod);
+    if (m === "GET" && !action) {
+      const claims = (pod.spec.volumes || []).map(v => v.persistentVolumeClaim?.claimName).filter(Boolean);
+      const ok = r => r.status < 300 ? r.json : null;   // a missing list (or permission) only hides that panel
+      const [pvcs, svc, ing, ev, nodes] = await Promise.all([
+        Promise.all(claims.map(c => k8s("GET", `/api/v1/namespaces/${ns}/persistentvolumeclaims/${c}`).then(ok))),
+        k8s("GET", `/api/v1/namespaces/${ns}/services`).then(ok), k8s("GET", `/apis/networking.k8s.io/v1/namespaces/${ns}/ingresses`).then(ok),
+        k8s("GET", `/api/v1/namespaces/${ns}/events?fieldSelector=${encodeURIComponent(`involvedObject.name=${name}`)}`).then(ok), k8s("GET", "/api/v1/nodes").then(ok)]);
+      return send(res, 200, describePod(pod, { owner, pvcs: Object.fromEntries(claims.map((c, i) => [c, pvcs[i]]).filter(([, p]) => p)),
+        services: svc?.items, ingresses: ing?.items, events: ev?.items, nodes: nodes?.items }));
+    }
+    // POST /api/tower/pods/<ns>/<name>/move {node}: pins its Deployment/StatefulSet to that node
+    if (m === "POST" && action === "move") {
+      writable(ns);
+      const to = seg(String((await readBody(req)).node || ""));
+      const node = k8sOk(await k8s("GET", `/api/v1/nodes/${to}`)), why = moveBlockers(pod, owner, node);
+      if (why.length) return send(res, 400, { error: why.join("; ") });
+      const rwo = [];
+      for (const v of pod.spec.volumes || []) if (v.persistentVolumeClaim) {
+        const r = await k8s("GET", `/api/v1/namespaces/${ns}/persistentvolumeclaims/${v.persistentVolumeClaim.claimName}`);
+        if (r.status === 200 && isRWO(r.json)) rwo.push(r.json.metadata.name);
+      }
+      const how = await moveWorkload(ns, owner, to, rwo.length > 0, name);
+      audit(who, "move", `${KINDS[owner.kind]} ${ns}/${owner.name}`, { from: pod.spec.nodeName, to, how });
+      return send(res, 200, { how, workload: `${KINDS[owner.kind]} ${owner.name}` });
+    }
+  }
   // DELETE /api/tower/pods/<ns>/<name>  (its controller recreates it)
   if (parts[0] === "pods" && parts.length === 3 && m === "DELETE") {
     const [, ns, name] = parts; seg(ns); seg(name); writable(ns);
@@ -331,4 +452,4 @@ if (require.main === module) {
     if (!res.headersSent) send(res, e.status || 500, { error: e.message });
   })).listen(8081, "127.0.0.1", () => console.log(JSON.stringify({ "log.level": "info", message: "tower api listening on 127.0.0.1:8081" })));
 }
-module.exports = { hashPassword, checkPassword, signSession, verifySession, parseCookies, validateSignup, buildWorkload, summarize, safeEqual };
+module.exports = { moveBlockers, describePod, isRWO, hashPassword, checkPassword, signSession, verifySession, parseCookies, validateSignup, buildWorkload, summarize, safeEqual };

@@ -128,6 +128,13 @@
   .tag.argo { border-color: #6b4a08; color: var(--series-4); } .tag.tower { border-color: #1b3b5e; color: var(--series-1); }
   dialog { background: var(--surface-1); color: var(--text-primary); border: 1px solid var(--border); border-radius: 12px; padding: 20px; width: min(520px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow: auto; }
   dialog::backdrop { background: rgba(0,0,0,.6); }
+  dialog.wide { width: min(860px, calc(100vw - 24px)); }
+  dialog.wide h3.sec { margin: 18px 0 6px; }
+  dialog.wide table { width: 100%; } dialog .tw { overflow-x: auto; }
+  dialog .head { display: flex; gap: 8px; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; }
+  dialog .head h2 { word-break: break-all; }
+  .move { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; } .move select { min-width: 200px; flex: 1; }
+  .blockers { margin: 6px 0 0; padding-left: 18px; color: var(--text-secondary); }
   dialog h2 { margin: 0 0 12px; font-size: 16px; }
   dialog label { display: block; margin: 10px 0 4px; color: var(--text-secondary); font-size: 12px; }
   dialog input, dialog select, dialog textarea { width: 100%; }
@@ -336,6 +343,11 @@
     <div class="err" id="n-err" role="alert"></div>
     <div class="btns"><button class="primary" id="n-go" value="ok" style="order:2">Create</button><button value="cancel" formnovalidate>Cancel</button></div>
   </form>
+</dialog>
+
+<dialog id="dlg-pod" class="wide" aria-labelledby="pd-title">
+  <div class="head"><h2 id="pd-title">Pod</h2><div class="actions"><button id="pd-logs">Logs</button><button id="pd-restart">Restart</button><button id="pd-close">Close</button></div></div>
+  <div id="pd-body"></div>
 </dialog>
 
 <dialog id="dlg-acct" aria-labelledby="dlg-acct-t">
@@ -720,13 +732,13 @@ function renderPods() {
   tbody.replaceChildren(...rows.slice(0, 200).map(p => {
     const status = el("td");
     if (p.problem) status.append(statusEl(p.reason || p.phase !== "Running" ? "critical" : "warning", p.problem)); else status.append(statusEl("good", p.phase));
-    const tr = el("tr", { className: "click", title: "Show this pod's logs" },
+    const tr = el("tr", { className: "click", title: "Pod details" },
       el("td", { textContent: p.ns }), el("td", { className: "trunc", textContent: p.pod }), nodeCell(p.node), status,
       el("td", { className: "num", textContent: fmtCores(p.cpu) }), el("td", { className: "num", textContent: fmtBytes(p.mem) }), el("td", { className: "num", textContent: p.restarts }));
     const rb = el("button", { textContent: "Restart", title: "Delete this pod; its controller starts a new one", ariaLabel: `Restart pod ${p.pod}` });
     rb.onclick = async ev => { ev.stopPropagation(); if (await ask(`Restart pod ${p.ns}/${p.pod}?`, "It is deleted and its Deployment/StatefulSet starts a new one. A pod without a controller is gone for good.", "Restart")) act(rb, `Restart ${p.pod}`, () => api(`pods/${p.ns}/${p.pod}`, "DELETE")); };
     tr.append(el("td", { className: "actions" }, rb));
-    tr.onclick = () => showPodLogs(p);
+    tr.onclick = () => openPod(p.ns, p.pod);
     return tr;
   }));
   if (!rows.length) tbody.append(el("tr", {}, el("td", { colSpan: 8, className: "empty", textContent: "No pods match" })));
@@ -738,7 +750,7 @@ function renderProblems() {
     const d = el("div", { className: `alert ${p.reason || p.phase !== "Running" ? "critical" : "warning"}`, style: "cursor:pointer" },
       el("div", { className: "name" }, statusEl(p.reason || p.phase !== "Running" ? "critical" : "warning", p.problem)),
       el("p", { textContent: `${p.ns}/${p.pod} on ${p.node}` }));
-    d.onclick = () => showPodLogs(p);
+    d.onclick = () => openPod(p.ns, p.pod);
     return d;
   }) : [el("div", { className: "empty" }, statusEl("good", "All pods healthy"))]));
   if (bad.length > 12) host.append(el("div", { className: "meta", textContent: `+${bad.length - 12} more, use “Problems only”` }));
@@ -909,6 +921,72 @@ $("#wl-q").oninput = renderWorkloads; $("#wl-ns").onchange = renderWorkloads;
 $("#wl-stopped").onclick = e => { state.wlStopped = !state.wlStopped; e.target.ariaPressed = String(state.wlStopped); renderWorkloads(); };
 
 // in-page confirmation (window.confirm is not available in every WKWebView)
+/* ---------- pod detail ---------- */
+const fmtAge = t => { if (!t) return "–"; const s = (Date.now() - new Date(t)) / 1000; return s < 3600 ? `${Math.round(s / 60)} min` : s < 172800 ? `${Math.round(s / 3600)} h` : `${Math.round(s / 86400)} d`; };
+const fmtRes = r => [r.cpu && `CPU ${r.cpu}`, r.memory && `mem ${r.memory}`, ...Object.entries(r).filter(([k]) => k.includes("/")).map(([k, v]) => `${k.split("/").pop()} ${v}`)].filter(Boolean).join(" · ") || "none";
+async function openPod(ns, name) {
+  const d = $("#dlg-pod"), body = $("#pd-body");
+  state.openPod = { ns, pod: name };
+  $("#pd-title").textContent = `${ns}/${name}`;
+  body.replaceChildren(el("div", { className: "meta", textContent: "Loading…" }));
+  if (!d.open) d.showModal();
+  let p;
+  try { p = await api(`pods/${ns}/${name}`); } catch (e) { body.replaceChildren(el("div", { className: "err", textContent: e.message })); return; }
+  if (state.openPod?.pod !== name) return;
+  const sec = (title, ...kids) => [el("h3", { className: "sec", textContent: title }), ...kids];
+  const tbl = (cols, rows, empty) => { const t = el("table"); table(t, cols, rows, empty); return el("div", { className: "tw" }, t); };
+  const nodeBtn = el("button", { className: "linkish", textContent: p.node || "not scheduled", title: "Node details" });
+  nodeBtn.onclick = () => { d.close(); if (p.node) openNode(p.node); };
+  const o = p.owner, kindName = o ? `${o.kind.replace(/s$/, "")} ${o.name}` : "";
+  const info = [["Status", statusEl(p.phase === "Running" && p.containers.every(c => c.ready) ? "good" : p.phase === "Pending" || p.phase === "Running" ? "warning" : "critical", p.phase)],
+    ["Node", nodeBtn], ["Pod IP", p.hostNetwork ? `${p.ip} (host network)` : p.ip], ["Node IP", p.hostIP], ["Started", p.started ? `${fmtTime(p.started, true)} (${fmtAge(p.started)} ago)` : "–"],
+    ["Controller", o ? `${kindName}${o.desired != null ? ` · ${o.ready ?? 0}/${o.desired} ready` : ""}` : "none"],
+    ["Managed by", o?.argo ? `Argo CD · ${o.argo}` : o?.tower ? "Tower" : "–"], ["Pinned to node", o?.pinned || "no (the scheduler picks)"], ["QoS · service account", `${p.qos || "–"} · ${p.serviceAccount || "default"}`]];
+  const kv = el("div", { className: "kv" }, ...info.map(([k, v]) => el("div", {}, el("small", { textContent: k }), v instanceof HTMLElement ? v : el("b", { textContent: v || "–" }))));
+
+  const portsOf = c => c.ports.map(x => `${x.port}/${x.protocol}${x.name ? ` (${x.name})` : ""}${x.hostPort ? ` host:${x.hostPort}` : ""}`).join(", ") || "–";
+  const containers = tbl([["Container"], ["Image"], ["State"], ["Restarts", "num"], ["Ports"], ["Requests"], ["Limits"]], p.containers.map(c => [c.name, el("td", { className: "trunc", textContent: c.image, title: c.image }),
+    statusTd(c.ready ? "good" : c.state === "running" ? "warning" : "critical", c.reason || c.state), c.restarts, portsOf(c), fmtRes(c.requests), fmtRes(c.limits)]));
+  const services = tbl([["Service"], ["Type"], ["Cluster IP"], ["Ports (service → pod)"], ["Ingress"]], p.services.map(s => {
+    const links = el("td"); for (const i of s.ingresses) links.append(el("a", { href: i.url, target: "_blank", rel: "noopener", textContent: i.url }), el("br"));
+    if (!s.ingresses.length) links.textContent = "–";
+    return [s.name, s.type, s.clusterIP, s.ports.map(x => `${x.port}→${x.targetPort}/${x.protocol || "TCP"}${x.nodePort ? ` node:${x.nodePort}` : ""}`).join(", "), links];
+  }), "No Service selects this pod");
+  const volumes = tbl([["Volume"], ["Type"], ["Source"], ["Size"], ["Class · access"], ["Status"], ["Mounted at"]], p.volumes.map(v => [v.name, v.pvc ? "PVC" : v.type, v.source || "–",
+    v.pvc?.capacity, v.pvc ? `${v.pvc.storageClass || "–"} · ${(v.pvc.accessModes || []).map(a => a.replace(/[a-z]/g, "")).join(", ")}` : "–",
+    v.pvc ? statusTd(v.pvc.phase === "Bound" ? "good" : "critical", v.pvc.phase) : "–", v.mounts.join(", ") || "–"]), "No volumes");
+
+  // move: pins the whole Deployment/StatefulSet to the chosen node
+  const move = el("div");
+  if (p.moveBlockers.length) move.append(el("div", { className: "meta", textContent: "This pod can't be moved:" }), el("ul", { className: "blockers" }, ...p.moveBlockers.map(b => el("li", { textContent: b }))));
+  else {
+    const sel = el("select", { ariaLabel: "Target node" }, el("option", { value: "", textContent: "Choose a node…" }),
+      ...p.nodes.map(n => el("option", { value: n.name, disabled: n.blockers.length > 0, textContent: n.blockers.length ? `${n.name} (${n.blockers.join("; ")})` : n.name })));
+    const go = el("button", { className: "primary", textContent: "Move" });
+    const rwo = p.volumes.some(v => v.pvc && !(v.pvc.accessModes || []).some(a => /Many/.test(a)));
+    const what = (o.desired ?? 1) > 1 ? `all ${o.desired} pods of ${kindName}` : kindName;
+    go.onclick = async () => {
+      const to = sel.value; if (!to) { sel.focus(); return; }
+      const how = o.kind === "deployments" && rwo ? "It has a ReadWriteOnce volume, so it is stopped, then started on the new node (short downtime)." : "Its pods are recreated on the new node.";
+      const argo = o.argo ? ` A git change to Argo app ${o.argo} puts back the node from git.` : "";
+      if (!await ask(`Move to ${to}?`, `Pins ${what} to ${to}. ${how}${argo}`, "Move")) return;
+      go.disabled = true;
+      try { const r = await api(`pods/${ns}/${name}/move`, "POST", { node: to }); toast(`${r.workload} → ${to} (${r.how}) ✓`); d.close(); setTimeout(() => { loadWorkloads(); loadPods().catch(() => {}); }, 2000); }
+      catch (e) { toast(`Move failed: ${e.message}`, true); go.disabled = false; }
+    };
+    move.append(el("div", { className: "move" }, sel, go),
+      el("div", { className: "meta", style: "margin-top:6px", textContent: `Pins ${what} to the node you pick${o.pinned ? ` (pinned to ${o.pinned} now)` : ""}. Longhorn and SMB volumes follow it. Nodes that can't run it are greyed out with the reason.` }));
+  }
+  const events = tbl([["When"], ["Type"], ["Reason"], ["Message"], ["Count", "num"]], p.events.map(e => [fmtAge(e.last), e.type === "Warning" ? statusTd("warning", e.type) : e.type, e.reason,
+    el("td", { textContent: e.message, style: "white-space:normal" }), e.count]), "No recent events");
+  body.replaceChildren(kv, ...sec("Containers and ports", containers), ...sec("Services", services), ...sec("Volumes and PVCs", volumes),
+    ...sec("Move to another node", move), ...sec("Events", events));
+}
+$("#pd-close").onclick = () => $("#dlg-pod").close();
+$("#dlg-pod").onclose = () => { state.openPod = null; };
+$("#pd-logs").onclick = () => { const p = state.openPod; $("#dlg-pod").close(); showPodLogs({ ns: p.ns, pod: p.pod }); };
+$("#pd-restart").onclick = async () => { const p = state.openPod; if (await ask(`Restart pod ${p.ns}/${p.pod}?`, "It is deleted and its Deployment/StatefulSet starts a new one. A pod without a controller is gone for good.", "Restart")) { $("#dlg-pod").close(); act($("#pd-restart"), `Restart ${p.pod}`, () => api(`pods/${p.ns}/${p.pod}`, "DELETE")); } };
+
 function ask(title, detail, okLabel, danger) {
   return new Promise(resolve => {
     const ok = el("button", { textContent: okLabel, className: danger ? "danger" : "primary", value: "ok" }), no = el("button", { textContent: "Cancel", value: "cancel" });
@@ -1091,13 +1169,13 @@ async function renderNodeDetail(name) {
   const rc = preq(r.podReqCpu), rm = preq(r.podReqMem);
   const rows = state.pods.filter(p => p.node === name && p.phase !== "Succeeded").sort((a, b) => podRank(a) - podRank(b) || b.cpu - a.cpu).map(p => {
     const k = `${p.ns}/${p.pod}`;
-    const tr = el("tr", { className: "click", title: "Show this pod's logs" },
+    const tr = el("tr", { className: "click", title: "Pod details" },
       el("td", { textContent: p.ns }), el("td", { className: "trunc", textContent: p.pod }),
       p.problem ? statusTd(p.reason || p.phase !== "Running" ? "critical" : "warning", p.problem) : statusTd("good", p.phase),
       el("td", { className: "num", textContent: fmtCores(p.cpu) }), el("td", { className: "num meta", textContent: rc[k] ? fmtCores(rc[k]) : "none" }),
       el("td", { className: "num", textContent: fmtBytes(p.mem) }), el("td", { className: "num meta", textContent: rm[k] ? fmtBytes(rm[k]) : "none" }),
       el("td", { className: "num", textContent: p.restarts }));
-    tr.onclick = () => { closeNode(); showPodLogs(p); };
+    tr.onclick = () => { closeNode(); openPod(p.ns, p.pod); };
     return tr;
   });
   $("#d-pods-title").textContent = `Pods on this node · ${rows.length}`;
