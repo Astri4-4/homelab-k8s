@@ -931,7 +931,8 @@ async function openPod(ns, name) {
   body.replaceChildren(el("div", { className: "meta", textContent: "Loading…" }));
   if (!d.open) d.showModal();
   let p;
-  try { p = await api(`pods/${ns}/${name}`); } catch (e) { body.replaceChildren(el("div", { className: "err", textContent: e.message })); return; }
+  try { p = await api(`pods/${ns}/${name}`); }
+  catch (e) { body.replaceChildren(el("div", { className: "err", textContent: /not found/.test(e.message) ? "This pod no longer exists: it was restarted or moved. The pod list catches up within a minute." : e.message })); return; }
   if (state.openPod?.pod !== name) return;
   const sec = (title, ...kids) => [el("h3", { className: "sec", textContent: title }), ...kids];
   const tbl = (cols, rows, empty) => { const t = el("table"); table(t, cols, rows, empty); return el("div", { className: "tw" }, t); };
