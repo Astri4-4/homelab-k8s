@@ -117,6 +117,10 @@
   .two-bars { display: grid; gap: 3px; }
   .two-bars .fill.req { background: #4b4b4b; }
   .d-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); gap: 14px; }
+  [hidden] { display: none !important; }
+  .d-kind { display: grid; gap: 14px; } .d-kind:empty { display: none; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(170px, 100%), 1fr)); gap: 10px 18px; }
+  .tiles small { display: block; color: var(--text-secondary); font-size: 11px; } .tiles b { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
   .d-hw { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(520px, 100%), 1fr)); gap: 14px; }
   .d-logs .logs { max-height: 420px; }
   .err-src { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 10px; }
@@ -258,14 +262,15 @@
   </div>
   <div class="d-body">
     <div class="panel"><h3 class="sec">Machine</h3><div class="kv" id="d-info"></div><div class="badges" id="d-cond"></div></div>
-    <div class="panel"><h3 class="sec">Capacity · used vs reserved by pods</h3><div class="cap" id="d-cap"></div></div>
+    <div id="d-kind" class="d-kind"></div>
+    <div class="panel" data-kinds="k8s"><h3 class="sec">Capacity · used vs reserved by pods</h3><div class="cap" id="d-cap"></div></div>
     <div><h3 class="sec">Trends</h3><div class="d-charts" id="d-charts"></div></div>
-    <div class="panel"><h3 class="sec" id="d-pods-title">Pods on this node</h3><div class="scroll" style="max-height:460px"><table id="d-pods"></table></div></div>
+    <div class="panel" data-kinds="k8s"><h3 class="sec" id="d-pods-title">Pods on this node</h3><div class="scroll" style="max-height:460px"><table id="d-pods"></table></div></div>
     <div class="d-hw">
-      <div class="panel"><h3 class="sec">Disks</h3><table id="d-disks"></table></div>
-      <div class="panel"><h3 class="sec">Filesystems</h3><table id="d-fs"></table></div>
-      <div class="panel"><h3 class="sec">Network interfaces</h3><table id="d-nics"></table></div>
-      <div class="panel"><h3 class="sec">Temperature sensors</h3><table id="d-sensors"></table></div>
+      <div class="panel" data-kinds="k8s nas"><h3 class="sec">Disks</h3><table id="d-disks"></table></div>
+      <div class="panel" data-kinds="k8s router"><h3 class="sec">Filesystems</h3><table id="d-fs"></table></div>
+      <div class="panel" data-kinds="k8s nas"><h3 class="sec">Network interfaces</h3><table id="d-nics"></table></div>
+      <div class="panel" data-kinds="k8s nas"><h3 class="sec">Temperature sensors</h3><table id="d-sensors"></table></div>
     </div>
     <div class="panel d-logs">
       <div class="toolbar"><h3 class="sec" style="margin:0">Logs from this node</h3>
@@ -444,6 +449,12 @@ const MEM_TOTAL = s => `(node_memory_MemTotal_bytes${s} or node_memory_size_byte
 const MEM_AVAIL = s => `((node_memory_MemAvailable_bytes${s} + (node_zfs_arc_size${s} or node_memory_MemAvailable_bytes${s} * 0)) or (node_memory_free_bytes${s} + node_memory_inactive_bytes${s} + node_memory_cache_bytes${s}))`;
 const MEM_PCT = `100 * (1 - ${MEM_AVAIL("")} / ${MEM_TOTAL("")})`;
 const TEMP_MAX = 'max by (instance) (node_hwmon_temp_celsius) or max by (instance) (node_cpu_temperature_celsius)';
+// shortcut: OPNsense interface assignments (Interfaces › Assignments), update if they change
+const IFACE_ROLE = { igb0: "WAN", igb1: "LAN", wg0: "WireGuard" };
+const ROLE_DEV = Object.fromEntries(Object.entries(IFACE_ROLE).map(([d, r]) => [r, d]));
+// ZFS: each dataset reports its own usage, all share the pool's free space (snapshots not counted)
+const ZFS_USED = sel => `max by (instance, device) (node_filesystem_size_bytes{${sel},fstype="zfs"} - node_filesystem_avail_bytes{${sel},fstype="zfs"})`;
+const DRIVE_TEMP = sel => `node_hwmon_temp_celsius{${sel}} * on (instance, chip) group_left () node_hwmon_chip_names{${sel},chip_name="drivetemp"}`;
 const nodeOf = inst => state.ipToNode[(inst || "").split(":")[0]];
 function perNode(res) { const o = {}; for (const x of res) { const n = x.metric.node || nodeOf(x.metric.instance); if (n) o[n] = +x.value[1]; } return o; }
 
@@ -452,8 +463,8 @@ async function loadNodes() {
   state.ipToNode = Object.fromEntries(info.map(x => [x.metric.internal_ip, x.metric.node]));
   const appl = await prom('up{job="appliances"}').catch(() => []);
   for (const x of appl) state.ipToNode[x.metric.instance.split(":")[0]] = x.metric.appliance;
-  state.nodes = [...info.map(x => ({ name: x.metric.node, ip: x.metric.internal_ip, os: x.metric.os_image, kubelet: x.metric.kubelet_version })).sort((a, b) => a.name.localeCompare(b.name)),
-    ...appl.map(x => ({ name: x.metric.appliance, ip: x.metric.instance.split(":")[0], os: x.metric.desc, appliance: true })).sort((a, b) => a.name.localeCompare(b.name))];
+  state.nodes = [...info.map(x => ({ name: x.metric.node, ip: x.metric.internal_ip, os: x.metric.os_image, kubelet: x.metric.kubelet_version, kind: "k8s" })).sort((a, b) => a.name.localeCompare(b.name)),
+    ...appl.map(x => ({ name: x.metric.appliance, ip: x.metric.instance.split(":")[0], os: x.metric.desc, appliance: true, kind: x.metric.kind || "appliance" })).sort((a, b) => a.name.localeCompare(b.name))];
   // color follows the entity: fixed slot per node name, never per rank
   state.nodes.forEach((n, i) => { state.color[n.name] ??= SLOTS[i % SLOTS.length]; });
   const leg = $("#node-legend"); leg.replaceChildren();
@@ -467,8 +478,16 @@ async function renderNodes() {
     cores: 'count by (instance) (node_cpu_seconds_total{mode="idle"})',
     mem: MEM_PCT,
     memTotal: MEM_TOTAL(""),
-    // shortcut: appliances show their fullest ZFS/UFS filesystem, not pool capacity; add a zpool exporter if that matters
-    disk: '100 * (1 - node_filesystem_avail_bytes{mountpoint="/var"} / node_filesystem_size_bytes{mountpoint="/var"}) or max by (instance) (100 * (1 - node_filesystem_avail_bytes{job="appliances",fstype=~"zfs|ufs"} / node_filesystem_size_bytes{job="appliances",fstype=~"zfs|ufs"}))',
+    disk: '100 * (1 - node_filesystem_avail_bytes{mountpoint="/var"} / node_filesystem_size_bytes{mountpoint="/var"})',
+    // router (OPNsense) and NAS (TrueNAS) cards
+    wanRx: `sum by (instance) (rate(node_network_receive_bytes_total{kind="router",device="${ROLE_DEV.WAN}"}[2m]))`, wanTx: `sum by (instance) (rate(node_network_transmit_bytes_total{kind="router",device="${ROLE_DEV.WAN}"}[2m]))`,
+    vpnRx: `sum by (instance) (rate(node_network_receive_bytes_total{kind="router",device="${ROLE_DEV.WireGuard}"}[2m]))`, vpnTx: `sum by (instance) (rate(node_network_transmit_bytes_total{kind="router",device="${ROLE_DEV.WireGuard}"}[2m]))`,
+    poolUsed: `sum by (instance) (${ZFS_USED('kind="nas",device!~"boot-pool(/.*)?"')})`,
+    poolFree: 'max by (instance) (node_filesystem_avail_bytes{kind="nas",fstype="zfs",device!~"boot-pool(/.*)?"})',
+    pools: 'count by (instance) (node_zfs_zpool_state{kind="nas"} == 1)', poolsBad: 'count by (instance) (node_zfs_zpool_state{kind="nas",state!="online"} == 1)',
+    diskTemp: `max by (instance) (${DRIVE_TEMP('kind="nas"')})`,
+    diskIO: 'sum by (instance) (rate(node_disk_read_bytes_total{kind="nas"}[2m]) + rate(node_disk_written_bytes_total{kind="nas"}[2m]))',
+    nfsOps: 'sum by (instance) (rate(node_nfsd_server_rpcs_total{kind="nas"}[2m]))',
     temp: TEMP_MAX,
     load: 'node_load1',
     up: 'time() - node_boot_time_seconds',
@@ -505,13 +524,22 @@ async function renderNodes() {
     };
     meter("CPU", m.cpu[N], `${fmtPct(m.cpu[N])} of ${m.cores[N] ?? "?"}c`, 75, 90);
     meter("Memory", m.mem[N], `${fmtPct(m.mem[N])} of ${fmtBytes(m.memTotal[N])}`, 80, 92);
-    meter(n.appliance ? "Fullest FS" : "Disk /var", m.disk[N], fmtPct(m.disk[N]), 80, 90);
-    const t = m.temp[N];
-    meter("Temp", t, t == null ? "–" : `${t.toFixed(0)} °C`, 75, 88);
+    const t = m.temp[N], updown = (a, b) => `${fmtRate(a)} / ${fmtRate(b)}`;
+    let facts;
+    if (n.kind === "router") {
+      facts = [["WAN ↓ / ↑", updown(m.wanRx[N], m.wanTx[N])], ["VPN ↓ / ↑", updown(m.vpnRx[N], m.vpnTx[N])], ["Load 1m", m.load[N]?.toFixed(2) ?? "–"], ["Uptime", fmtDur(m.up[N])]];
+    } else if (n.kind === "nas") {
+      const total = m.poolUsed[N] != null && m.poolFree[N] != null ? m.poolUsed[N] + m.poolFree[N] : null, pp = total ? 100 * m.poolUsed[N] / total : null;
+      meter("Data pool", pp, total ? `${fmtPct(pp)} of ${fmtBytes(total)}` : "–", 80, 90);
+      meter("Hottest disk", m.diskTemp[N], m.diskTemp[N] == null ? "–" : `${m.diskTemp[N].toFixed(0)} °C`, 45, 55);
+      facts = [["Pools", m.pools[N] == null ? "–" : m.poolsBad[N] ? `${m.poolsBad[N]} of ${m.pools[N]} not online` : `${m.pools[N]} online`], ["Disk I/O", fmtRate(m.diskIO[N])], ["NFS", m.nfsOps[N] == null ? "–" : `${m.nfsOps[N].toFixed(1)} ops/s`], ["Uptime", fmtDur(m.up[N])]];
+    } else {
+      meter("Disk /var", m.disk[N], fmtPct(m.disk[N]), 80, 90);
+      meter("Temp", t, t == null ? "–" : `${t.toFixed(0)} °C`, 75, 88);
+      facts = [["Load 1m", m.load[N]?.toFixed(2) ?? "–"], ["Net ↓ / ↑", updown(m.rx[N], m.tx[N])], ["Uptime", fmtDur(m.up[N])], ["Pods", m.pods[N] ?? "–"], ["Kubelet", n.kubelet]];
+    }
     card.append(meters);
-    card.append(el("div", { className: "facts" },
-      ...[["Load 1m", m.load[N]?.toFixed(2) ?? "–"], ["Net ↓ / ↑", `${fmtRate(m.rx[N])} / ${fmtRate(m.tx[N])}`], ["Uptime", fmtDur(m.up[N])], ...(n.appliance ? [] : [["Pods", m.pods[N] ?? "–"], ["Kubelet", n.kubelet]])]
-        .map(([k, v]) => el("div", { className: "fact" }, el("small", { textContent: k }), el("b", { textContent: v })))));
+    card.append(el("div", { className: "facts" }, ...facts.map(([k, v]) => el("div", { className: "fact" }, el("small", { textContent: k }), el("b", { textContent: v })))));
     if (gpuNames[N]) {
       const g = el("div", { className: "gpu" }, el("h4", { textContent: `GPU · ${gpuNames[N]}` }));
       const gm = el("div", { className: "meters" }); g.append(gm);
@@ -521,7 +549,8 @@ async function renderNodes() {
       if (m.gpuPow[N] != null) gm.append(el("div", { className: "meter" }, el("label", { textContent: "Power" }), el("span"), el("span", { className: "val", textContent: `${m.gpuPow[N].toFixed(0)} W` })));
       card.append(g);
     }
-    card.append(el("div", { className: "more", textContent: n.appliance ? "Disks, sensors, logs →" : "Pods, disks, sensors, logs →" }));
+    card.append(el("div", { className: "more", textContent: { router: "Interfaces, firewall, logs →", nas: "Pools, datasets, disks, logs →" }[n.kind] || "Pods, disks, sensors, logs →" }));
+    if (n.kind === "nas" && m.poolsBad[N]) card.querySelector(".node-head .status")?.replaceWith(statusEl("critical", "Pool degraded"));
     host.append(card);
   }
   return { readyCount };
@@ -780,7 +809,7 @@ async function showNodeFromHash() {
   const name = decodeURIComponent(m[1]);
   if (!state.nodes.length) await loadNodes().catch(() => {});
   if (!state.nodes.some(n => n.name === name)) return closeNode();
-  if (state.openNode !== name) { for (const c of $("#d-charts").children) c.dataset.table = ""; $("#drawer").scrollTop = 0; }
+  if (state.openNode !== name) { for (const c of $("#d-charts").children) c.dataset.table = ""; $("#d-kind").replaceChildren(); $("#drawer").scrollTop = 0; }
   if ($("#drawer").hidden) lastFocus = document.activeElement;
   state.openNode = name;
   $("#drawer").hidden = false; $("#scrim").hidden = false; document.body.style.overflow = "hidden";
@@ -792,6 +821,7 @@ async function renderNodeDetail(name) {
   const n = state.nodes.find(x => x.name === name); if (!n) return;
   const I = `instance="${n.ip}:9100"`, N = `node="${name}"`;
   const live = 'on (namespace, pod) group_left () (max by (namespace, pod) (kube_pod_status_phase{phase=~"Running|Pending"}) == 1)';
+  for (const e of document.querySelectorAll("#drawer [data-kinds]")) e.hidden = !e.dataset.kinds.split(" ").includes(n.kind);
   $("#d-swatch").style.background = state.color[name];
   $("#d-title").textContent = name;
   const r = await promAll({
@@ -806,8 +836,8 @@ async function renderNodeDetail(name) {
     memTotal: MEM_TOTAL(`{${I}}`), memAvail: MEM_AVAIL(`{${I}}`), scrapeUp: `up{${I}}`,
     swap: `node_memory_SwapTotal_bytes{${I}} - node_memory_SwapFree_bytes{${I}}`, up: `time() - node_boot_time_seconds{${I}}`,
     load: `node_load1{${I}}`, load5: `node_load5{${I}}`, load15: `node_load15{${I}}`,
-    fsSize: `node_filesystem_size_bytes{${I},fstype!~"tmpfs|overlay|squashfs|rootfs|ramfs|nsfs|devtmpfs"}`,
-    fsAvail: `node_filesystem_avail_bytes{${I},fstype!~"tmpfs|overlay|squashfs|rootfs|ramfs|nsfs|devtmpfs"}`,
+    fsSize: `node_filesystem_size_bytes{${I},fstype!~"tmpfs|overlay|squashfs|rootfs|ramfs|nsfs|devtmpfs|nullfs|devfs|fdescfs"}`,
+    fsAvail: `node_filesystem_avail_bytes{${I},fstype!~"tmpfs|overlay|squashfs|rootfs|ramfs|nsfs|devtmpfs|nullfs|devfs|fdescfs"}`,
     disk: `node_disk_info{${I},${DISK}}`,
     dRead: `rate(node_disk_read_bytes_total{${I},${DISK}}[2m])`, dWrite: `rate(node_disk_written_bytes_total{${I},${DISK}}[2m])`,
     dBusy: `100 * rate(node_disk_io_time_seconds_total{${I},${DISK}}[2m])`,
@@ -821,7 +851,7 @@ async function renderNodeDetail(name) {
 
   // header + machine facts
   const ready = n.appliance ? one(r.scrapeUp) === 1 : r.cond.some(x => x.metric.condition === "Ready");
-  $("#d-status").replaceChildren(ready ? statusEl("good", "Ready") : statusEl("critical", "Not ready"));
+  $("#d-status").replaceChildren(ready ? statusEl("good", n.appliance ? "Up" : "Ready") : statusEl("critical", n.appliance ? "No metrics" : "Not ready"));
   const dmi = r.dmi[0]?.metric || {}, info = r.info[0]?.metric || {};
   const oem = v => v && !/to be filled|default string|^o\.e\.m/i.test(v) ? v : "";
   const machine = [oem(dmi.system_vendor), oem(dmi.product_name)].filter(Boolean).join(" ") || [oem(dmi.board_vendor), dmi.board_name].filter(Boolean).join(" ");
@@ -834,11 +864,19 @@ async function renderNodeDetail(name) {
     ["Pod CIDR", info.pod_cidr], ["Uptime", fmtDur(one(r.up))], ["Load 1 / 5 / 15", [r.load, r.load5, r.load15].map(x => one(x)?.toFixed(2) ?? "–").join(" / ")],
     ["Swap used", fmtBytes(one(r.swap))], ["Joined cluster", r.created[0] ? new Date(+r.created[0].value[1] * 1000).toLocaleDateString() : "–"],
   ];
+  if (n.appliance) {
+    const drop = new Set(["Kernel", "Kubelet", "Container runtime", "Pod CIDR", "Joined cluster"]);
+    facts.splice(0, facts.length, ...facts.filter(([k]) => !drop.has(k)), ["Exporter", `node_exporter on ${n.ip}:9100`]);
+  }
   if (r.gpu[0]) facts.push(["GPU", `${r.gpu[0].metric.name} · driver ${r.gpu[0].metric.driver_version} · CUDA ${r.gpu[0].metric.cuda_version}`]);
   $("#d-info").replaceChildren(...facts.map(([k, v]) => el("div", {}, el("small", { textContent: k }), el("b", { textContent: v || "–" }))));
+  $("#d-cond").hidden = !!n.appliance;
   const condEls = r.cond.filter(x => x.metric.condition !== "Ready").map(x => el("span", { className: "badge" }, statusEl("critical", x.metric.condition)));
   $("#d-cond").replaceChildren(ready ? el("span", { className: "badge" }, statusEl("good", "Ready")) : el("span", { className: "badge" }, statusEl("critical", "NotReady")),
     ...(condEls.length ? condEls : [el("span", { className: "badge" }, statusEl("good", "No memory, disk or PID pressure"))]));
+
+  const kindView = n.kind === "router" ? renderRouter(n, I) : n.kind === "nas" ? renderNas(n, I) : null;
+  if (!kindView) $("#d-kind").replaceChildren();
 
   // capacity: actual usage vs pod requests vs allocatable
   const alloc = Object.fromEntries(r.alloc.map(x => [x.metric.resource, +x.value[1]]));
@@ -912,7 +950,7 @@ async function renderNodeDetail(name) {
   const chipName = Object.fromEntries(r.chip.map(x => [x.metric.chip, x.metric.chip_name]));
   const tLabel = Object.fromEntries(r.tempLabel.map(x => [`${x.metric.chip}/${x.metric.sensor}`, x.metric.label]));
   const tCrit = Object.fromEntries(r.tempCrit.map(x => [`${x.metric.chip}/${x.metric.sensor}`, +x.value[1]]));
-  const sensorName = m => `${chipName[m.chip] || m.chip.replace(/^platform_|^pci0000:00_/, "")} · ${tLabel[`${m.chip}/${m.sensor}`] || m.sensor}`;
+  const sensorName = m => chipName[m.chip] === "drivetemp" ? `Drive · SATA port ${m.chip.match(/^target(\d+)/)?.[1] ?? m.chip}` : `${chipName[m.chip] || m.chip.replace(/^platform_|^pci0000:00_/, "")} · ${tLabel[`${m.chip}/${m.sensor}`] || m.sensor}`;
   table($("#d-sensors"), [["Sensor"], ["Temp", "num"], ["Critical at", "num"]],
     r.temp.sort((a, b) => +b.value[1] - +a.value[1]).map(x => {
       const v = +x.value[1], crit = tCrit[`${x.metric.chip}/${x.metric.sensor}`], lv = crit ? level(v, crit - 15, crit - 5) : level(v, 75, 88);
@@ -925,11 +963,11 @@ async function renderNodeDetail(name) {
   const pts = res => res ? res.values.map(([t, v]) => [t * 1000, +v]) : [];
   const [modes, used, cache, nrx, ntx, drd, dwr, temps, gutil, gmem] = await Promise.all([
     range(`100 * sum by (mode) (rate(node_cpu_seconds_total{${I},mode!="idle"}[2m])) / scalar(count(node_cpu_seconds_total{${I},mode="idle"}))`),
-    range(`${MEM_TOTAL(`{${I}}`)} - ${MEM_AVAIL(`{${I}}`)}`),
-    range(`node_memory_Cached_bytes{${I}} + node_memory_Buffers_bytes{${I}}`),
+    range(`max(${MEM_TOTAL(`{${I}}`)} - ${MEM_AVAIL(`{${I}}`)})`),
+    range(`max(node_memory_Cached_bytes{${I}} + node_memory_Buffers_bytes{${I}})`),
     range(`sum(rate(node_network_receive_bytes_total{${I},${NIC}}[2m]))`), range(`sum(rate(node_network_transmit_bytes_total{${I},${NIC}}[2m]))`),
     range(`sum(rate(node_disk_read_bytes_total{${I},${DISK}}[2m]))`), range(`sum(rate(node_disk_written_bytes_total{${I},${DISK}}[2m]))`),
-    range(`node_hwmon_temp_celsius{${I}}`),
+    range(`max by (chip, sensor) (node_hwmon_temp_celsius{${I}})`),
     r.gpu[0] ? range(`100 * nvidia_smi_utilization_gpu_ratio{${N}}`) : [], r.gpu[0] ? range(`100 * nvidia_smi_memory_used_bytes{${N}} / nvidia_smi_memory_total_bytes{${N}}`) : [],
   ]);
   // CPU: user / system / iowait / everything else, summed per timestamp
@@ -944,6 +982,7 @@ async function renderNodeDetail(name) {
     ["disk", { title: "Disk I/O", unit: "bytes/s, all disks", fmt: fmtRate, series: [{ name: "Read", color: D_SLOTS[0], points: pts(drd[0]) }, { name: "Written", color: D_SLOTS[1], points: pts(dwr[0]) }] }],
     ["temp", { title: "Temperatures", unit: "°C, hottest sensors", fmt: v => `${v.toFixed(0)}°`, series: temps.sort((a, b) => +b.values.at(-1)[1] - +a.values.at(-1)[1]).slice(0, 6).sort((a, b) => sensorName(a.metric).localeCompare(sensorName(b.metric))).map((s, i) => ({ name: sensorName(s.metric), color: D_SLOTS[i], points: pts(s) })) }],
   ];
+  if (n.kind === "router") defs.splice(2); // per-interface charts live in the router view
   if (r.gpu[0]) defs.push(["gpu", { title: "GPU", unit: "%", fmt: v => `${v.toFixed(0)}%`, yMax: 100, series: [{ name: "Utilization", color: D_SLOTS[0], points: pts(gutil[0]) }, { name: "VRAM used", color: D_SLOTS[1], points: pts(gmem[0]) }] }]);
   for (const [id, opts] of defs) {
     let panel = host.querySelector(`[data-dchart="${id}"]`);
@@ -952,7 +991,129 @@ async function renderNodeDetail(name) {
   }
   for (const p of [...host.children]) if (!defs.some(([id]) => id === p.dataset.dchart)) p.remove();
 
-  await loadNodeLogs(name);
+  await Promise.all([kindView?.catch(e => $("#d-kind").replaceChildren(el("div", { className: "err-banner", textContent: e.message }))), loadNodeLogs(name)]);
+}
+
+/* ---------- per-kind drawer views ---------- */
+// one panel per key, created once and refreshed in place (keeps the Table toggle state)
+function kindPanel(key, title) {
+  let p = $("#d-kind").querySelector(`[data-kp="${key}"]`);
+  if (!p) { p = el("div", { className: "panel" }); p.dataset.kp = key; $("#d-kind").append(p); }
+  if (title) p.replaceChildren(el("h3", { className: "sec", textContent: title }));
+  return p;
+}
+function kindGrid(key, cls) { let g = $("#d-kind").querySelector(`[data-kp="${key}"]`); if (!g) { g = el("div", { className: cls }); g.dataset.kp = key; $("#d-kind").append(g); } return g; }
+function tiles(host, items) { host.append(el("div", { className: "tiles" }, ...items.map(([k, v, st]) => { const d = el("div", {}, el("small", { textContent: k })); d.append(st ? statusEl(st, v) : el("b", { textContent: v })); return d; }))); }
+const seriesOf = (res, nameOf) => res.map((s, i) => ({ name: nameOf(s.metric), color: D_SLOTS[i % D_SLOTS.length], points: s.values.map(([t, v]) => [t * 1000, +v]) }));
+const ifName = d => IFACE_ROLE[d] ? `${IFACE_ROLE[d]} (${d})` : d;
+const numTd = (v, st) => { const td = el("td", { className: "num" }); if (st) td.append(statusEl(st, v)); else td.textContent = v; return td; };
+
+async function renderRouter(n, I) {
+  const winS = WIN_S[state.win], NICS = `${I},device!~"lo.*|enc.*|pflog.*|pfsync.*"`;
+  const range = q => promRange(q, winS).catch(() => []);
+  const fwQ = { bool: { filter: [{ range: { "@timestamp": { gte: `now-${state.win}` } } }, { term: { "tower.node": n.name } }, { exists: { field: "fw.action" } }] } };
+  const [r, rxS, txS, fw] = await Promise.all([
+    promAll({
+      rx: `sum by (device) (rate(node_network_receive_bytes_total{${NICS}}[2m]))`, tx: `sum by (device) (rate(node_network_transmit_bytes_total{${NICS}}[2m]))`,
+      prx: `sum by (device) (rate(node_network_receive_packets_total{${NICS}}[2m]))`, ptx: `sum by (device) (rate(node_network_transmit_packets_total{${NICS}}[2m]))`,
+      drop: `sum by (device) (rate(node_network_receive_drop_total{${NICS}}[5m]) + rate(node_network_transmit_drop_total{${NICS}}[5m]))`,
+      err: `sum by (device) (rate(node_network_receive_errs_total{${NICS}}[5m]) + rate(node_network_transmit_errs_total{${NICS}}[5m]))`,
+      dRx: `sum by (device) (increase(node_network_receive_bytes_total{${NICS}}[24h]))`, dTx: `sum by (device) (increase(node_network_transmit_bytes_total{${NICS}}[24h]))`,
+    }),
+    range(`sum by (device) (rate(node_network_receive_bytes_total{${NICS}}[2m])) > 0`), range(`sum by (device) (rate(node_network_transmit_bytes_total{${NICS}}[2m])) > 0`),
+    es({ size: 0, query: fwQ, aggs: {
+      t: { date_histogram: { field: "@timestamp", fixed_interval: `${Math.max(30, Math.round(winS / 90))}s`, min_doc_count: 0, extended_bounds: { min: `now-${state.win}`, max: "now" } }, aggs: { a: { terms: { field: "fw.action", size: 4 } } } },
+      act: { terms: { field: "fw.action", size: 4 } },
+      blk: { filter: { term: { "fw.action": "block" } }, aggs: {
+        src: { terms: { field: "source.ip", size: 10 }, aggs: { ifc: { terms: { field: "fw.interface", size: 1 } }, last: { max: { field: "@timestamp" } } } },
+        port: { terms: { field: "destination.port", size: 10 }, aggs: { proto: { terms: { field: "network.transport", size: 2 } } } },
+        ifc: { terms: { field: "fw.interface", size: 8 } } } },
+    } }).catch(e => ({ error: e.message })),
+  ]);
+  const by = res => Object.fromEntries(res.map(x => [x.metric.device, +x.value[1]]));
+  const rx = by(r.rx), tx = by(r.tx), prx = by(r.prx), ptx = by(r.ptx), drop = by(r.drop), err = by(r.err), dRx = by(r.dRx), dTx = by(r.dTx);
+  const acts = Object.fromEntries((fw.aggregations?.act.buckets || []).map(b => [b.key, b.doc_count]));
+  const W = ROLE_DEV.WAN, V = ROLE_DEV.WireGuard;
+
+  const sum = kindPanel("router-sum", "Router · now");
+  tiles(sum, [["WAN download", fmtRate(rx[W])], ["WAN upload", fmtRate(tx[W])], ["WAN last 24 h ↓ / ↑", `${fmtBytes(dRx[W])} / ${fmtBytes(dTx[W])}`],
+    ["VPN (WireGuard) ↓ / ↑", `${fmtRate(rx[V])} / ${fmtRate(tx[V])}`], ...(fw.error ? [] : [["Firewall blocks · " + state.win, (acts.block ?? 0).toLocaleString(), acts.block ? "warning" : null], ["Firewall passes logged · " + state.win, (acts.pass ?? 0).toLocaleString()]]),
+    ["Packets/s in · out", `${Math.round(Object.values(prx).reduce((a, b) => a + b, 0)).toLocaleString()} · ${Math.round(Object.values(ptx).reduce((a, b) => a + b, 0)).toLocaleString()}`]]);
+
+  const ifs = Object.keys(rx).filter(d => (dRx[d] || 0) + (dTx[d] || 0) > 0).sort((a, b) => (IFACE_ROLE[a] ? 0 : 1) - (IFACE_ROLE[b] ? 0 : 1) || (rx[b] + tx[b]) - (rx[a] + tx[a]));
+  const itab = el("table"); kindPanel("router-if", "Interfaces").append(el("div", { className: "scroll" }, itab));
+  table(itab, [["Interface"], ["Received", "num"], ["Sent", "num"], ["Packets/s", "num"], ["Drops/s", "num"], ["Errors/s", "num"], ["24 h ↓", "num"], ["24 h ↑", "num"]],
+    ifs.map(d => [ifName(d), fmtRate(rx[d]), fmtRate(tx[d]), Math.round((prx[d] || 0) + (ptx[d] || 0)).toLocaleString(),
+      numTd((drop[d] || 0).toFixed(2), drop[d] > 0.1 ? "warning" : null), numTd((err[d] || 0).toFixed(2), err[d] > 0 ? "critical" : null), fmtBytes(dRx[d]), fmtBytes(dTx[d])]), "No interface metrics");
+
+  const charts = kindGrid("router-charts", "d-charts");
+  const chart = (key, opts) => { let p = charts.querySelector(`[data-dchart="${key}"]`); if (!p) { p = el("div", { className: "panel" }); p.dataset.dchart = key; charts.append(p); } lineChart(p, { ...opts, legend: true }); };
+  chart("rrx", { title: "Received by interface", unit: "bytes/s", fmt: fmtRate, series: seriesOf(rxS, m => ifName(m.device)) });
+  chart("rtx", { title: "Sent by interface", unit: "bytes/s", fmt: fmtRate, series: seriesOf(txS, m => ifName(m.device)) });
+  if (!fw.error) {
+    const bk = fw.aggregations.t.buckets, line = a => bk.map(b => [b.key, b.a.buckets.find(x => x.key === a)?.doc_count || 0]);
+    chart("fw", { title: "Firewall decisions logged", unit: "events per bucket", fmt: v => Math.round(v).toLocaleString(), series: [{ name: "Blocked", color: D_SLOTS[1], points: line("block") }, { name: "Passed", color: D_SLOTS[0], points: line("pass") }] });
+  }
+
+  const fwg = kindGrid("router-fw", "d-hw");
+  const fwPanel = (key, title) => { let p = fwg.querySelector(`[data-kp="${key}"]`); if (!p) { p = el("div", { className: "panel" }); p.dataset.kp = key; fwg.append(p); } p.replaceChildren(el("h3", { className: "sec", textContent: title })); return p; };
+  if (fw.error) { fwPanel("fw-err", "Firewall").append(el("div", { className: "err-banner", textContent: `Cannot query Elasticsearch: ${fw.error}` })); return; }
+  const blk = fw.aggregations.blk, t1 = el("table"), t2 = el("table");
+  fwPanel("fw-src", `Top blocked sources · ${state.win}`).append(t1);
+  table(t1, [["Source"], ["Interface"], ["Blocks", "num"], ["Last seen", "num"]],
+    blk.src.buckets.map(b => [b.key, ifName(b.ifc.buckets[0]?.key || "–"), b.doc_count.toLocaleString(), fmtTime(b.last.value, true)]), "Nothing blocked in this window");
+  fwPanel("fw-port", `Top blocked destination ports · ${state.win}`).append(t2);
+  table(t2, [["Port"], ["Protocol"], ["Blocks", "num"]],
+    blk.port.buckets.map(b => [String(b.key), b.proto.buckets.map(x => x.key).join(", "), b.doc_count.toLocaleString()]), "No blocked TCP/UDP traffic in this window");
+}
+
+async function renderNas(n, I) {
+  const winS = WIN_S[state.win], range = q => promRange(q, winS).catch(() => []);
+  const POOL = q => `label_replace(${q}, "pool", "$1", "device", "([^/]+).*")`;
+  const [r, arcS, poolIo, nfsS] = await Promise.all([
+    promAll({
+      state: `node_zfs_zpool_state{${I}} == 1`,
+      pUsed: `sum by (pool) (${POOL(ZFS_USED(I))})`, pFree: `max by (pool) (${POOL(`node_filesystem_avail_bytes{${I},fstype="zfs"}`)})`,
+      ds: `topk(15, ${ZFS_USED(`${I},device=~"[^/]+/[^/]+"`)})`,
+      dsR: `sum by (dataset) (rate(node_zfs_zpool_dataset_nread{${I}}[5m]))`, dsW: `sum by (dataset) (rate(node_zfs_zpool_dataset_nwritten{${I}}[5m]))`,
+      arc: `max(node_zfs_arc_size{${I}})`, arcMax: `max(node_zfs_arc_c_max{${I}})`,
+      hit: `sum(rate(node_zfs_arc_hits{${I}}[15m])) / (sum(rate(node_zfs_arc_hits{${I}}[15m])) + sum(rate(node_zfs_arc_misses{${I}}[15m])))`,
+      nfsOps: `sum(rate(node_nfsd_server_rpcs_total{${I}}[5m]))`, nfsR: `sum(rate(node_nfsd_disk_bytes_read_total{${I}}[5m]))`, nfsW: `sum(rate(node_nfsd_disk_bytes_written_total{${I}}[5m]))`,
+      dtemp: `max by (chip) (${DRIVE_TEMP(I)})`,
+    }),
+    Promise.all([range(`max(node_zfs_arc_size{${I}})`), range(`100 * sum(rate(node_zfs_arc_hits{${I}}[5m])) / (sum(rate(node_zfs_arc_hits{${I}}[5m])) + sum(rate(node_zfs_arc_misses{${I}}[5m])))`)]),
+    Promise.all([range(`sum by (zpool) (rate(node_zfs_zpool_dataset_nread{${I}}[5m]))`), range(`sum by (zpool) (rate(node_zfs_zpool_dataset_nwritten{${I}}[5m]))`)]),
+    Promise.all([range(`sum(rate(node_nfsd_disk_bytes_read_total{${I}}[5m]))`), range(`sum(rate(node_nfsd_disk_bytes_written_total{${I}}[5m]))`)]),
+  ]);
+  const pools = r.state.map(x => x.metric.zpool).sort((a, b) => (a === "boot-pool") - (b === "boot-pool") || a.localeCompare(b));
+  const st = Object.fromEntries(r.state.map(x => [x.metric.zpool, x.metric.state]));
+  const used = Object.fromEntries(r.pUsed.map(x => [x.metric.pool, +x.value[1]])), free = Object.fromEntries(r.pFree.map(x => [x.metric.pool, +x.value[1]]));
+  const hot = r.dtemp.reduce((a, x) => Math.max(a, +x.value[1]), -Infinity);
+
+  const sum = kindPanel("nas-sum", "Storage · now");
+  tiles(sum, [...pools.map(p => [`Pool ${p}`, st[p] === "online" ? "Online" : st[p], st[p] === "online" ? "good" : "critical"]),
+    ["ARC cache", `${fmtBytes(one(r.arc))} of ${fmtBytes(one(r.arcMax))}`], ["ARC hit ratio · 15 min", fmtPct(one(r.hit) == null ? null : 100 * one(r.hit)), one(r.hit) != null && one(r.hit) < 0.8 ? "warning" : null],
+    ["NFS", `${(one(r.nfsOps) ?? 0).toFixed(1)} ops/s · ${fmtRate((one(r.nfsR) ?? 0) + (one(r.nfsW) ?? 0))}`],
+    ["Hottest disk", isFinite(hot) ? `${hot.toFixed(0)} °C` : "–", isFinite(hot) ? level(hot, 45, 55) : null]]);
+
+  const pt = el("table"); kindPanel("nas-pools", "Pools").append(pt);
+  table(pt, [["Pool"], ["Health"], ["Used", "num"], ["Free", "num"], ["Size", "num"], ["Use", "num"]],
+    pools.map(p => { const size = (used[p] ?? 0) + (free[p] ?? 0), u = size ? 100 * used[p] / size : null;
+      return [p, statusTd(st[p] === "online" ? "good" : "critical", st[p]), fmtBytes(used[p]), fmtBytes(free[p]), fmtBytes(size), numTd(fmtPct(u), level(u, 80, 90) === "good" ? null : level(u, 80, 90))]; }), "No ZFS pools");
+  pt.append(el("caption", { className: "meta", style: "caption-side:bottom; text-align:left; padding-top:8px", textContent: "Used = sum of mounted datasets (snapshots excluded), so it can read slightly below the TrueNAS UI." }));
+
+  const by = res => Object.fromEntries(res.map(x => [x.metric.dataset, +x.value[1]]));
+  const dR = by(r.dsR), dW = by(r.dsW), dt = el("table");
+  kindPanel("nas-ds", "Largest datasets").append(el("div", { className: "scroll", style: "max-height:420px" }, dt));
+  table(dt, [["Dataset"], ["Used", "num"], ["Read", "num"], ["Write", "num"]],
+    r.ds.sort((a, b) => +b.value[1] - +a.value[1]).map(x => { const d = x.metric.device; return [d, fmtBytes(+x.value[1]), fmtRate(dR[d]), fmtRate(dW[d])]; }), "No datasets");
+
+  const charts = kindGrid("nas-charts", "d-charts");
+  const chart = (key, opts) => { let p = charts.querySelector(`[data-dchart="${key}"]`); if (!p) { p = el("div", { className: "panel" }); p.dataset.dchart = key; charts.append(p); } lineChart(p, { ...opts, legend: true }); };
+  chart("pio", { title: "Pool I/O", unit: "bytes/s, read and written", fmt: fmtRate, series: [...seriesOf(poolIo[0], m => `${m.zpool} read`), ...seriesOf(poolIo[1], m => `${m.zpool} write`)].map((s, i) => ({ ...s, color: D_SLOTS[i % D_SLOTS.length] })) });
+  chart("arc", { title: "ARC hit ratio", unit: "%", fmt: v => `${v.toFixed(0)}%`, yMax: 100, series: seriesOf(arcS[1], () => "Hit ratio") });
+  chart("arcsz", { title: "ARC size", unit: "bytes", fmt: fmtBytes, yMax: one(r.arcMax), series: seriesOf(arcS[0], () => "ARC") });
+  chart("nfs", { title: "NFS server", unit: "bytes/s", fmt: fmtRate, series: [{ name: "Read by clients", color: D_SLOTS[0], points: nfsS[0][0]?.values.map(([t, v]) => [t * 1000, +v]) || [] }, { name: "Written by clients", color: D_SLOTS[1], points: nfsS[1][0]?.values.map(([t, v]) => [t * 1000, +v]) || [] }] });
 }
 
 async function loadNodeLogs(name) {

@@ -66,6 +66,11 @@ anything pushed to master gets deployed. Comments in manifests are in French.
 - Set up 2026-12-04 through the APIs: OPNsense 26.7.10p2, os-node_exporter listening on 192.168.10.1:9100 only, remote syslog destination.
   TrueNAS 25.10: custom app `node-exporter` (prom/node-exporter:v1.11.0, listens on 192.168.10.33:9100), `syslogservers` in system/advanced.
   TrueNAS DNS was 192.168.10.51 (dead since AdGuard was removed), now 192.168.10.1.
+- Per-kind views: scrape label `kind` (router | nas; k8s nodes are "k8s") picks the card and drawer layout. Drawer panels carry
+  `data-kinds`; the kind-specific panels are rendered into `#d-kind` by `renderRouter` / `renderNas`.
+  Router: WAN/VPN rates, interfaces table (roles from `IFACE_ROLE` in index.html: igb0 WAN, igb1 LAN, wg0 WireGuard), per-interface charts,
+  firewall pass/block from `filterlog` (parsed by a Filebeat script processor into `fw.action`, `fw.interface`, `source.ip`, `destination.port`).
+  NAS: pool health (`node_zfs_zpool_state`), pool used/free (sum of dataset usage, snapshots excluded), largest datasets with I/O, ARC, NFS, drive temps (drivetemp).
 - Tower memory counts the ZFS ARC (`node_zfs_arc_size`) as available, otherwise TrueNAS always shows ~90 %. OPNsense exposes no temperature.
 
 ## Tower Control iOS app, added 2026-12-04
