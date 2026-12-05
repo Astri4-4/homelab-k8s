@@ -1207,7 +1207,10 @@ $("#push-on").onclick = async () => {
 };
 $("#push-test").onclick = async () => { try { await api(`push/${state.pushMine.id}`, "POST"); toast("Test sent ✓"); } catch (e) { toast(`Test failed: ${e.message}`, true); } };
 $("#push-off").onclick = async () => { const m = state.pushMine; await api(`push/${m.id}`, "DELETE").catch(() => {}); await m.sub.unsubscribe().catch(() => {}); toast("Notifications off on this device"); renderPush(); };
-if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("sw.js").catch(() => {});
+if ("serviceWorker" in navigator && window.isSecureContext) {
+  navigator.serviceWorker.register("sw.js").catch(() => {});
+  navigator.serviceWorker.addEventListener("message", e => { const m = e.data?.push; if (m) { state.pushSeen = [...(state.pushSeen || []), m].slice(-20); toast(`${m.title}: ${(m.body || "").split("\n")[0]}`); } });
+}
 
 function ask(title, detail, okLabel, danger) {
   return new Promise(resolve => {

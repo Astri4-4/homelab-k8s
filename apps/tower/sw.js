@@ -5,9 +5,13 @@ self.addEventListener("activate", e => e.waitUntil(self.clients.claim()));
 self.addEventListener("push", e => {
   let m = {};
   try { m = e.data ? e.data.json() : {}; } catch { m = { body: e.data && e.data.text() }; }
-  e.waitUntil(self.registration.showNotification(m.title || "Tower Control", {
-    body: m.body || "", tag: m.tag || undefined, renotify: !!m.tag, icon: "/icon-180.png", badge: "/icon-180.png", data: { url: m.url || "/" },
-  }));
+  e.waitUntil(Promise.all([
+    self.registration.showNotification(m.title || "Tower Control", {
+      body: m.body || "", tag: m.tag || undefined, renotify: !!m.tag, icon: "/icon-180.png", badge: "/icon-180.png", data: { url: m.url || "/" },
+    }),
+    // une page Tower ouverte l'affiche aussi (toast)
+    self.clients.matchAll({ type: "window" }).then(cs => cs.forEach(c => c.postMessage({ push: m }))),
+  ]));
 });
 self.addEventListener("notificationclick", e => {
   e.notification.close();
