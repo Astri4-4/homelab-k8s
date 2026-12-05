@@ -4,6 +4,8 @@ import Security
 
 @main
 struct TowerApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+
     var body: some Scene {
         WindowGroup { RootView() }
     }
@@ -165,6 +167,7 @@ struct TowerWebView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
+        config.userContentController.add(PushBridge.shared, name: "tower")   // page -> app: "enablePush"
         let view = WKWebView(frame: .zero, configuration: config)
         view.navigationDelegate = context.coordinator
         view.uiDelegate = context.coordinator
@@ -176,6 +179,7 @@ struct TowerWebView: UIViewRepresentable {
         refresh.tintColor = .white
         refresh.addTarget(context.coordinator, action: #selector(Coordinator.pullToRefresh(_:)), for: .valueChanged)
         view.scrollView.refreshControl = refresh
+        PushBridge.shared.webView = view
         context.coordinator.load(view)
         return view
     }
@@ -235,7 +239,10 @@ struct TowerWebView: UIViewRepresentable {
             completionHandler(.useCredential, URLCredential(user: parent.settings.username, password: parent.settings.password, persistence: .forSession))
         }
 
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { setState(loading: false, error: nil) }
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            setState(loading: false, error: nil)
+            Task { @MainActor in PushBridge.shared.publish() }   // the page gets the push state (and refreshes the token on Tower)
+        }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { fail(error) }
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { fail(error) }

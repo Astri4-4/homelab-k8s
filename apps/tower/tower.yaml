@@ -63,6 +63,10 @@ spec:
               valueFrom:
                 secretKeyRef: { name: tower-auth, key: ui-password }
             - { name: SA_DIR, value: /var/run/secrets/tower-sa }
+            # clé APNs (secret tower-apns, créé à la main) : notifications natives vers l'app iOS ; sans elle, seul le Web Push fonctionne
+            - { name: APNS_KEY, valueFrom: { secretKeyRef: { name: tower-apns, key: APNS_KEY, optional: true } } }
+            - { name: APNS_KEY_ID, valueFrom: { secretKeyRef: { name: tower-apns, key: APNS_KEY_ID, optional: true } } }
+            - { name: APNS_TEAM_ID, valueFrom: { secretKeyRef: { name: tower-apns, key: APNS_TEAM_ID, optional: true } } }
             # jeton Bearer attendu du webhook Alertmanager (notifications push)
             - name: ALERT_HOOK_TOKEN
               valueFrom:

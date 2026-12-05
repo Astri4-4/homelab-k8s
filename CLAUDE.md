@@ -65,8 +65,13 @@ anything pushed to master gets deployed. Comments in manifests are in French.
   replica nodes, unscheduled/failed replicas) or SMB share (`//192.168.10.33/<share>`), usage from `kubelet_volume_stats_*` (SMB = whole share),
   the pods using it; Longhorn disk per node (used, allocated vs usable, replicas) and SMB share cards. Also in the node drawer (volumes attached /
   replicated / mounted on that node; the TrueNAS drawer lists the shares it serves) and in the pod detail (Used, Health, Where).
-- Notifications (Web Push, since 2026-12-05): the iOS app can't get push (SideStore free signing has no APNs entitlement), so it is the
-  home-screen web app: Safari › https://tower.home.sachaguerin.fr › Share › Add to Home Screen, open it, Account › Notifications › Enable.
+- Notifications (since 2026-12-05), two channels with the same per-device choices:
+  native APNs in the iOS app (paid Apple team: CI ad-hoc signs with `TowerControl.entitlements` aps-environment, SideStore keeps it; the app's
+  `Sources/Push.swift` asks iOS, then hands {token, topic = installed bundle id, sandbox} to the page through the `tower` script message /
+  `window.towerNativeUpdate`, and the page POSTs `/api/tower/push/apns` with the session; Account › Notifications › Enable inside the app).
+  The sidecar sends over HTTP/2 to api(.sandbox).push.apple.com with the .p8 key from secret `tower-apns` (APNS_KEY, APNS_KEY_ID,
+  APNS_TEAM_ID; created by hand, same key as spotifiak; optional env, restart the pod after creating it).
+  Web Push for the home-screen web app: Safari › https://tower.home.sachaguerin.fr › Share › Add to Home Screen, open it, Account › Notifications › Enable.
   `manifest.webmanifest`, `sw.js`, icons are public in nginx. The sidecar keeps VAPID keys and subscriptions (per device: critical, warning,
   temperature, actions) in `tower-users` and encrypts (RFC 8291) itself. Alertmanager's only receiver is a webhook to
   `http://tower.logging.svc/hooks/alertmanager` (Bearer token: SealedSecrets `tower-auth/alert-hook-token` and `monitoring/tower-alert-hook`, same value);

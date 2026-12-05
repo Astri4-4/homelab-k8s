@@ -46,6 +46,10 @@ jobs:
         run: |
           mkdir -p Payload
           cp -R build/Release-iphoneos/TowerControl.app Payload/
+          # Signature ad hoc qui déclare les droits (aps-environment) : SideStore re-signe avec le compte payant et garde le push.
+          codesign --force --sign - Payload/TowerControl.app/PlugIns/TowerWidgets.appex
+          codesign --force --sign - --generate-entitlement-der --entitlements TowerControl.entitlements Payload/TowerControl.app
+          codesign --display --entitlements - Payload/TowerControl.app
           zip -qry TowerControl.ipa Payload
           /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Payload/TowerControl.app/Info.plist
           ls -la TowerControl.ipa
@@ -55,7 +59,7 @@ jobs:
         run: |
           gh release create "$TAG" ios/TowerControl/TowerControl.ipa \
             --title "Tower Control iOS $VERSION" \
-            --notes "Unsigned IPA for SideStore. Source: https://raw.githubusercontent.com/${{ github.repository }}/master/ios/sidestore-source.json (commit ${{ github.sha }})"
+            --notes "Ad-hoc signed IPA for SideStore (declares aps-environment). Source: https://raw.githubusercontent.com/${{ github.repository }}/master/ios/sidestore-source.json (commit ${{ github.sha }})"
 
       - name: Update SideStore source
         run: |

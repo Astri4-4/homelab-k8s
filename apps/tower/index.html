@@ -1170,31 +1170,49 @@ async function pushIdOf(endpoint) { const h = new Uint8Array(await crypto.subtle
 async function currentSub() { const reg = pushSupported() ? await navigator.serviceWorker.getRegistration() : null; return reg ? reg.pushManager.getSubscription() : null; }
 const deviceLabel = () => `${isIOS ? (/iPad/.test(navigator.userAgent) ? "iPad" : "iPhone") : /Android/.test(navigator.userAgent) ? "Android" : /Mac/.test(navigator.platform) ? "Mac" : /Win/.test(navigator.platform) ? "Windows" : "Computer"}${standalone() ? " · home screen app" : " · browser"}`;
 const readPrefs = () => Object.fromEntries(Object.keys(PUSH_LABELS).map(k => [k, $(`#pp-${k}`).checked]));
+// Inside the Tower Control iOS app: native push (APNs). The app sets window.towerNative = { status, apns: { token, topic, sandbox }, label, error }
+// and calls window.towerNativeUpdate when it changes; the page registers the token with this session.
+const nativeBridge = () => window.webkit?.messageHandlers?.tower;
+const registerApns = (prefs = readPrefs()) => { const n = window.towerNative; return api("push/apns", "POST", { ...n.apns, prefs, label: n.label }); };
+window.towerNativeUpdate = async n => {
+  try {
+    if (n?.apns && (state.pushWant || localStorage.towerApns === "on")) { await registerApns(state.pushWant ? undefined : null); if (state.pushWant) toast("Notifications on ✓"); localStorage.towerApns = "on"; }
+    else if (state.pushWant && n?.status === "denied") toast("Notifications are off for Tower Control (iOS Settings › Notifications › Tower Control)", true);
+    else if (state.pushWant && n?.error) toast(`iOS refused push: ${n.error}`, true);
+  } catch (e) { toast(e.message, true); }
+  if (n?.apns || n?.status === "denied" || n?.error) state.pushWant = false;
+  if ($("#dlg-acct").open) renderPush();
+};
 async function renderPush() {
-  const hint = $("#push-hint");
+  const hint = $("#push-hint"), native = !!nativeBridge();
   let info; try { info = state.pushInfo = await api("push"); } catch (e) { hint.textContent = e.message; return; }
-  const sub = await currentSub().catch(() => null), myId = sub ? await pushIdOf(sub.endpoint) : null, me = info.devices.find(d => d.id === myId);
-  state.pushMine = me ? { id: me.id, sub } : null;
+  const n = window.towerNative || {};
+  const sub = native ? null : await currentSub().catch(() => null);
+  const myId = native ? (n.apns ? await pushIdOf(`apns:${n.apns.token}`) : null) : sub ? await pushIdOf(sub.endpoint) : null, me = info.devices.find(d => d.id === myId);
+  state.pushMine = me ? { id: me.id, sub, native } : null;
   const prefs = me?.prefs || { critical: true, warning: false, temperature: true, actions: true };
   $("#push-prefs").replaceChildren(...Object.entries(PUSH_LABELS).map(([k, label]) => {
     const cb = el("input", { type: "checkbox", id: `pp-${k}`, checked: !!prefs[k] });
-    cb.onchange = async () => { if (!state.pushMine) return; try { await api("push/subscribe", "POST", { subscription: state.pushMine.sub.toJSON(), prefs: readPrefs(), label: deviceLabel() }); toast("Saved ✓"); } catch (e) { toast(e.message, true); } };
+    cb.onchange = async () => { const m = state.pushMine; if (!m) return; try { await (m.native ? registerApns() : api("push/subscribe", "POST", { subscription: m.sub.toJSON(), prefs: readPrefs(), label: deviceLabel() })); toast("Saved ✓"); } catch (e) { toast(e.message, true); } };
     return el("label", { className: "check" }, cb, label);
   }));
-  const ok = pushSupported();
-  hint.textContent = me ? `This device gets notifications (${me.label}).`
+  const ok = native ? info.apns : pushSupported();
+  hint.textContent = native ? (me ? `This iPhone gets notifications (${me.label}).` : !info.apns ? "Native push isn't set up on the server yet (APNs key missing)."
+      : n.status === "denied" ? "Notifications are off for Tower Control: iOS Settings › Notifications › Tower Control." : "Pick what you want to receive, then enable.")
+    : me ? `This device gets notifications (${me.label}).`
     : ok ? (isIOS && !standalone() ? "Open Tower from the home screen to enable notifications here." : "Pick what you want to receive, then enable.")
     : location.protocol !== "https:" ? `Notifications need the HTTPS address: https://${location.host}`
     : isIOS ? "On iPhone: open this page in Safari, tap Share › Add to Home Screen, open Tower from the home screen and enable notifications there. (The Tower Control app can't receive them: Apple only allows push for apps signed with a paid developer account.)"
     : "This browser can't receive push notifications.";
-  $("#push-on").hidden = !ok || !!me || (isIOS && !standalone()); $("#push-test").hidden = $("#push-off").hidden = !me;
+  $("#push-on").hidden = !ok || !!me || (!native && isIOS && !standalone()); $("#push-test").hidden = $("#push-off").hidden = !me;
   table($("#push-devices"), [["Your devices"], ["Since"], ["Receives"], ["", "num"]], info.devices.map(d => {
     const rm = el("button", { className: "danger small", textContent: "Remove" });
-    rm.onclick = async () => { await api(`push/${d.id}`, "DELETE").catch(e => toast(e.message, true)); if (d.id === myId) await sub.unsubscribe().catch(() => {}); renderPush(); };
+    rm.onclick = async () => { await api(`push/${d.id}`, "DELETE").catch(e => toast(e.message, true)); if (d.id === myId) { if (sub) await sub.unsubscribe().catch(() => {}); else localStorage.towerApns = "off"; } renderPush(); };
     return [d.label + (d.id === myId ? " (this one)" : ""), new Date(d.created).toLocaleDateString(), Object.keys(PUSH_LABELS).filter(k => d.prefs?.[k]).join(", ") || "nothing", el("td", { className: "actions" }, rm)];
   }), "No device yet");
 }
 $("#push-on").onclick = async () => {
+  if (nativeBridge()) { state.pushWant = true; nativeBridge().postMessage({ action: "enablePush" }); return; }   // the app asks iOS, then calls towerNativeUpdate
   const perm = Notification.requestPermission();   // first, inside the tap: iOS only asks from a user gesture
   const b = $("#push-on"); b.disabled = true;
   try {
@@ -1206,7 +1224,7 @@ $("#push-on").onclick = async () => {
   } catch (e) { toast(e.message, true); } finally { b.disabled = false; }
 };
 $("#push-test").onclick = async () => { try { await api(`push/${state.pushMine.id}`, "POST"); toast("Test sent ✓"); } catch (e) { toast(`Test failed: ${e.message}`, true); } };
-$("#push-off").onclick = async () => { const m = state.pushMine; await api(`push/${m.id}`, "DELETE").catch(() => {}); await m.sub.unsubscribe().catch(() => {}); toast("Notifications off on this device"); renderPush(); };
+$("#push-off").onclick = async () => { const m = state.pushMine; await api(`push/${m.id}`, "DELETE").catch(() => {}); if (m.native) localStorage.towerApns = "off"; else await m.sub.unsubscribe().catch(() => {}); toast("Notifications off on this device"); renderPush(); };
 if ("serviceWorker" in navigator && window.isSecureContext) {
   navigator.serviceWorker.register("sw.js").catch(() => {});
   navigator.serviceWorker.addEventListener("message", e => { const m = e.data?.push; if (m) { state.pushSeen = [...(state.pushSeen || []), m].slice(-20); toast(`${m.title}: ${(m.body || "").split("\n")[0]}`); } });

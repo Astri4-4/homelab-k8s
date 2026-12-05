@@ -125,4 +125,13 @@ assert.deepStrictEqual([crit.category, crit.title, crit.body], ["critical", "✅
 assert.strictEqual(A.alertMessage({ alerts: [] }).category, "warning");
 const mv = A.actionMessage("sacha", "move", "Deployment media/lidarr", { from: "a", to: "b" });
 assert.deepStrictEqual([mv.category, mv.title, mv.body], ["actions", "🔀 Moved media/lidarr", "Deployment media/lidarr from a to b, by sacha"]);
+
+// APNs: provider token and payload
+const p8 = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+const pt = A.apnsJwt("TEAM123456", "KEY1234567", p8.privateKey, 1e12).split(".");
+assert.deepStrictEqual(JSON.parse(Buffer.from(pt[0], "base64url")), { alg: "ES256", kid: "KEY1234567" });
+assert.deepStrictEqual(JSON.parse(Buffer.from(pt[1], "base64url")), { iss: "TEAM123456", iat: 1e9 });
+assert.ok(crypto.verify("sha256", Buffer.from(`${pt[0]}.${pt[1]}`), { key: p8.publicKey, dsaEncoding: "ieee-p1363" }, Buffer.from(pt[2], "base64url")));
+assert.deepStrictEqual(A.apnsPayload(am).aps.alert, { title: am.title, body: am.body });
+assert.ok(A.apnsDead(410) && A.apnsDead(400, "BadDeviceToken") && !A.apnsDead(400, "PayloadTooLarge") && !A.apnsDead(500));
 console.log("api.test OK");

@@ -3,7 +3,7 @@
 // et actions sur les workloads Kubernetes (redémarrer, arrêter, démarrer, scaler, créer, supprimer).
 // Aucune dépendance : Node standard. Tourne en sidecar de nginx (127.0.0.1:8081), qui fait l'auth_request.
 // Comptes, clé de session et code d'invitation sont stockés dans le Secret "tower-users" (créé au premier démarrage).
-const http = require("http"), https = require("https"), crypto = require("crypto"), fs = require("fs");
+const http = require("http"), https = require("https"), http2 = require("http2"), crypto = require("crypto"), fs = require("fs");
 
 const NS = process.env.POD_NAMESPACE || "logging";
 const STORE = "tower-users";
@@ -227,6 +227,49 @@ function validSubscription(sub) {
     return u.protocol === "https:" && PUSH_HOSTS.test(u.hostname) && Buffer.from(k.p256dh || "", "base64url").length === 65 && Buffer.from(k.auth || "", "base64url").length === 16;
   } catch { return false; }
 }
+/* ---------- APNs: native push to the Tower Control iOS app (key .p8 of the Apple Developer team) ---------- */
+const APNS = { key: process.env.APNS_KEY || "", keyId: process.env.APNS_KEY_ID || "", teamId: process.env.APNS_TEAM_ID || "" };
+const apnsEnabled = () => !!(APNS.key && APNS.keyId && APNS.teamId);
+const APNS_HOSTS = { production: "https://api.push.apple.com", sandbox: "https://api.sandbox.push.apple.com" };
+const APNS_TOKEN_RE = /^[0-9a-f]{64,200}$/, TOPIC_RE = /^[A-Za-z0-9][A-Za-z0-9.-]{2,154}$/;
+function apnsJwt(teamId, keyId, key, now = Date.now()) {
+  const part = v => Buffer.from(JSON.stringify(v)).toString("base64url");
+  const input = `${part({ alg: "ES256", kid: keyId })}.${part({ iss: teamId, iat: Math.floor(now / 1000) })}`;
+  return `${input}.${crypto.sign("sha256", Buffer.from(input), { key, dsaEncoding: "ieee-p1363" }).toString("base64url")}`;
+}
+const apnsPayload = msg => ({ aps: { alert: { title: msg.title, body: msg.body }, sound: "default", "thread-id": msg.category }, url: msg.url, category: msg.category });
+// tokens APNs will never accept again: forget the device
+const apnsDead = (status, reason) => status === 410 || (status === 400 && (reason === "BadDeviceToken" || reason === "DeviceTokenNotForTopic"));
+let apnsKey, apnsTok;
+function apnsBearer() {
+  apnsKey ??= crypto.createPrivateKey(APNS.key.replace(/\\n/g, "\n"));   // secrets often hold the .p8 on one line with literal \n
+  if (!apnsTok || Date.now() - apnsTok.at > 50 * 60e3) apnsTok = { v: apnsJwt(APNS.teamId, APNS.keyId, apnsKey), at: Date.now() };   // Apple: < 1 h, renew >= 20 min
+  return apnsTok.v;
+}
+const h2 = new Map();   // one HTTP/2 connection per APNs host, reopened when Apple closes it
+function h2conn(host) {
+  const c = h2.get(host); if (c && !c.closed && !c.destroyed) return c;
+  const s = http2.connect(host), forget = () => { if (h2.get(host) === s) h2.delete(host); };
+  s.on("error", forget); s.on("close", forget); s.on("goaway", forget); s.unref();
+  h2.set(host, s); return s;
+}
+function apnsPost(dev, msg) {
+  return new Promise(resolve => {
+    if (!apnsEnabled()) return resolve({ status: "APNs key not configured" });
+    const req = h2conn(dev.sandbox ? APNS_HOSTS.sandbox : APNS_HOSTS.production).request({
+      ":method": "POST", ":path": `/3/device/${dev.token}`, authorization: `bearer ${apnsBearer()}`, "apns-topic": dev.topic,
+      "apns-push-type": "alert", "apns-priority": "10", "apns-expiration": String(Math.floor(Date.now() / 1000) + 86400),
+      "apns-collapse-id": msg.tag.slice(0, 64), "content-type": "application/json" });
+    let status = 0, body = "";
+    req.setTimeout(10000, () => { req.close(http2.constants.NGHTTP2_CANCEL); resolve({ status: "timeout" }); });
+    req.on("response", h => { status = Number(h[":status"]); });
+    req.setEncoding("utf8"); req.on("data", c => { body += c; });
+    req.on("end", () => { let reason; try { reason = JSON.parse(body).reason; } catch {} resolve({ status, reason }); });
+    req.on("error", e => resolve({ status: `error ${e.message}` }));
+    req.end(JSON.stringify(apnsPayload(msg)));
+  });
+}
+
 // Alertmanager webhook payload (one group) -> one notification
 function alertMessage(p) {
   const all = p.alerts || [], firing = all.filter(a => a.status === "firing"), resolved = p.status === "resolved";
@@ -345,15 +388,16 @@ async function notify(msg, onlyId = null) {
   if (!subs.length) return [];
   const vapid = await vapidKeys(), payload = JSON.stringify(msg);
   const out = await Promise.all(subs.map(async ([id, d]) => {
+    if (d.apns) { const r = await apnsPost(d.apns, msg); return { id, user: d.user, status: r.status === 200 ? 201 : r.status, reason: r.reason, dead: apnsDead(r.status, r.reason) }; }
     const status = await postPush(d.sub.endpoint, encryptPush(payload, d.sub.keys.p256dh, d.sub.keys.auth), {
       "Content-Type": "application/octet-stream", "Content-Encoding": "aes128gcm", TTL: "86400",
       Urgency: msg.category === "critical" || msg.category === "temperature" ? "high" : "normal", Topic: msg.tag.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32),
       Authorization: vapidAuth(d.sub.endpoint, vapid) });
-    return { id, user: d.user, status };
+    return { id, user: d.user, status, dead: status === 404 || status === 410 };
   }));
-  const gone = out.filter(o => o.status === 404 || o.status === 410).map(o => o.id);
+  const gone = out.filter(o => o.dead).map(o => o.id);
   if (gone.length) await updateStore(d => { for (const id of gone) delete d.push?.[id]; });
-  for (const o of out) if (!(o.status >= 200 && o.status < 300)) console.error(JSON.stringify({ "log.level": "warn", message: `tower push to ${o.user} failed: ${o.status}` }));
+  for (const o of out) if (!(o.status >= 200 && o.status < 300)) console.error(JSON.stringify({ "log.level": "warn", message: `tower push to ${o.user} failed: ${o.status}${o.reason ? ` ${o.reason}` : ""}` }));
   return out;
 }
 const pushId = endpoint => crypto.createHash("sha256").update(endpoint).digest("hex").slice(0, 16);
@@ -479,7 +523,22 @@ async function route(req, res) {
   // notifications: this user's devices; subscribe/update; remove; test
   if (parts[0] === "push") {
     const mine = s => Object.entries(s.push || {}).filter(([, d]) => d.user === who.user).map(([id, d]) => ({ id, label: d.label, prefs: d.prefs, created: d.created }));
-    if (m === "GET" && parts.length === 1) return send(res, 200, { publicKey: (await vapidKeys()).publicKey, devices: mine(await loadStore()), categories: PREFS });
+    if (m === "GET" && parts.length === 1) return send(res, 200, { publicKey: (await vapidKeys()).publicKey, apns: apnsEnabled(), devices: mine(await loadStore()), categories: PREFS });
+    // the iOS app's APNs token, handed over by the page (so it uses this session)
+    if (m === "POST" && parts[1] === "apns") {
+      const b = await readBody(req), token = String(b.token || "").toLowerCase(), topic = String(b.topic || "");
+      if (!APNS_TOKEN_RE.test(token) || !TOPIC_RE.test(topic) || typeof b.sandbox !== "boolean") return send(res, 400, { error: "Invalid APNs registration" });
+      const id = pushId(`apns:${token}`); let prefs;
+      const err = await updateStore(d => {
+        d.push ||= {};
+        if (Object.keys(d.push).length >= 50 && !d.push[id]) return "Too many devices";
+        // no prefs sent (the app refreshing its token at launch): keep this device's choices
+        prefs = b.prefs ? Object.fromEntries(PREFS.map(k => [k, b.prefs[k] !== undefined ? !!b.prefs[k] : k !== "warning"])) : d.push[id]?.prefs || Object.fromEntries(PREFS.map(k => [k, k !== "warning"]));
+        d.push[id] = { user: who.user, apns: { token, topic, sandbox: b.sandbox }, prefs, label: String(b.label || "iPhone · Tower app").slice(0, 60), created: d.push[id]?.created || new Date().toISOString() };
+      });
+      if (err) return send(res, 409, { error: err });
+      return send(res, 200, { id, prefs });
+    }
     if (m === "POST" && parts[1] === "subscribe") {
       const b = await readBody(req);
       if (!validSubscription(b.subscription || {})) return send(res, 400, { error: "Not a push subscription from a known push service" });
@@ -499,7 +558,7 @@ async function route(req, res) {
       if (m === "DELETE") { await updateStore(x => { delete x.push?.[parts[1]]; }); return send(res, 200, {}); }
       if (m === "POST") {
         const [r] = await notify({ category: "test", title: "🔔 Tower Control", body: `Notifications work on ${d.label}.`, tag: "test", url: "/" }, parts[1]);
-        return r && r.status >= 200 && r.status < 300 ? send(res, 200, { status: r.status }) : send(res, 502, { error: `Push service answered ${r?.status}` });
+        return r && r.status >= 200 && r.status < 300 ? send(res, 200, { status: r.status }) : send(res, 502, { error: `Push service answered ${r?.status}${r?.reason ? ` (${r.reason})` : ""}` });
       }
     }
   }
@@ -616,4 +675,4 @@ if (require.main === module) {
     if (!res.headersSent) send(res, e.status || 500, { error: e.message });
   })).listen(8081, "127.0.0.1", () => console.log(JSON.stringify({ "log.level": "info", message: "tower api listening on 127.0.0.1:8081" })));
 }
-module.exports = { storageView, backingOf, encryptPush, vapidAuth, newVapid, validSubscription, alertMessage, actionMessage, moveBlockers, describePod, isRWO, hashPassword, checkPassword, signSession, verifySession, parseCookies, validateSignup, buildWorkload, summarize, safeEqual };
+module.exports = { apnsJwt, apnsPayload, apnsDead, storageView, backingOf, encryptPush, vapidAuth, newVapid, validSubscription, alertMessage, actionMessage, moveBlockers, describePod, isRWO, hashPassword, checkPassword, signSession, verifySession, parseCookies, validateSignup, buildWorkload, summarize, safeEqual };

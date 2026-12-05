@@ -14,7 +14,7 @@ app = {"name": "Tower Control", "bundleIdentifier": "fr.sachaguerin.towercontrol
        "category": "utilities", "versions": [ver],
        # legacy single-version fields, still read by older AltStore/SideStore clients
        "version": version, "versionDate": ver["date"], "versionDescription": ver["localizedDescription"], "downloadURL": url, "size": ver["size"],
-       "appPermissions": {"entitlements": [], "privacy": {"NSLocalNetworkUsageDescription": "Reach the homelab on the local network."}}}
+       "appPermissions": {"entitlements": ["aps-environment"], "privacy": {"NSLocalNetworkUsageDescription": "Reach the homelab on the local network."}}}
 source = {"name": "Tower Control", "identifier": "fr.sachaguerin.towercontrol.source", "subtitle": "Homelab control tower",
           "description": desc, "iconURL": f"{raw}/icon.png", "website": "https://github.com/Astri4-4/homelab-k8s", "tintColor": "#338ced",
           "apps": [app], "news": []}
