@@ -1,0 +1,14 @@
+# Jeton Bearer du webhook Alertmanager -> Tower (même valeur que tower-auth/alert-hook-token dans logging).
+# Monté par Alertmanager dans /etc/alertmanager/secrets/tower-alert-hook/token
+apiVersion: bitnami.com/v1alpha1
+kind: SealedSecret
+metadata:
+  name: tower-alert-hook
+  namespace: monitoring
+spec:
+  encryptedData:
+    token: AgBQFYTRELGQOjlq7Z6t+HNSXSn53WhLYXo0Sl7Lq0Yj8K+jmswD33+LA8/ZY3rWnn2uob/qzcgSMMCR5hlEdyyDD96Gci987A3NgFV8kHWsWtXKaPsw6lF51XHaMi2OW9q9p6bHLn4vlTiJkQSWa/ObUlg2flyqmf5o2ecutlkn/dTu//KZOFzQo7voF5J4HtTnqyxhTr+m3FFPaTQBRYLDUD6Ny1KKVrI1lxK0XOJ0dnzIG/PPRpCk0qPbgAUFEJ3iB3jnj5JfptCXm8lYk6AozAdiDix7IZYG/EiU/daBJ7av+tAOpx8nEVo+DYx/4MZExQ3nfTndPnnYktcDJ9rgX+tIhpLUb6RLCQusVumpaS8aNGqM59XG5663K6fWSabSfCgPPkc2b1aeSKsUspLAkrrivIaSQ5tqt9dWReId6SsVNLULYYoUGNXuIUOIlxItC5H8izrsujT/rpZ0na9OyVah8Qry8g+LugC3scMoAjwzKygEu6eIS5d7BGXdFWVCmTnO4EUqZISAfeUhbe/Bf+nLj4oULDVOE4ByEQ6idSN/bW8HWq2l1yEbFYvnrCRLq98vG/5fHYTkPZVmUAMyzLJoEnaPuj7dZApeeq6cs08E99oZIycjrkTwBu4lv5la67UvUNFFfbLE5aAfyXumIFEG4l+zEsrCcN1OHOR3P73sMQjewNXj07g15dw5uHApjOQZlZb/asJEx9ibElUs4a+vInHpReo6i+H0aJMKJ5p/fbmffJOv8571FGA1EgsqEF87cTdJpuF80i+8Bkj6
+  template:
+    metadata:
+      name: tower-alert-hook
+      namespace: monitoring

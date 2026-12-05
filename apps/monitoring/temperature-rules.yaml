@@ -1,0 +1,66 @@
+# Alertes de température (notifiées sur iPhone par Tower, catégorie "temperature").
+# tower:temp_celsius : un capteur hwmon par hôte, avec "host" = nom du nœud k8s ou de l'équipement, et "chip_name".
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: tower-temperatures
+  namespace: monitoring
+  labels: { release: monitoring }
+spec:
+  groups:
+    - name: tower-temperatures
+      rules:
+        - record: tower:temp_celsius
+          expr: |
+            (
+              max by (instance, chip, sensor) (node_hwmon_temp_celsius{job="node-exporter"})
+                * on (instance) group_left (host)
+                  label_replace(label_replace(kube_node_info, "instance", "$1:9100", "internal_ip", "(.*)"), "host", "$1", "node", "(.*)")
+              or
+              label_replace(max by (instance, appliance, chip, sensor) (node_hwmon_temp_celsius{job="appliances"}), "host", "$1", "appliance", "(.+)")
+            )
+            * on (instance, chip) group_left (chip_name) max by (instance, chip, chip_name) (node_hwmon_chip_names)
+        # CPU, carte mère, chipset (hors disques)
+        - alert: TowerTemperatureHigh
+          expr: tower:temp_celsius{chip_name!~"drivetemp|nvme"} > 85
+          for: 5m
+          labels: { severity: warning, category: temperature }
+          annotations:
+            summary: '{{ $labels.chip_name }} {{ $labels.sensor }} at {{ printf "%.0f" $value }} °C'
+            description: '{{ $labels.host }}: {{ $labels.chip_name }} {{ $labels.sensor }} has been above 85 °C for 5 minutes.'
+        - alert: TowerTemperatureCritical
+          expr: tower:temp_celsius{chip_name!~"drivetemp|nvme"} > 95
+          for: 2m
+          labels: { severity: critical, category: temperature }
+          annotations:
+            summary: '{{ $labels.chip_name }} {{ $labels.sensor }} at {{ printf "%.0f" $value }} °C'
+            description: '{{ $labels.host }}: {{ $labels.chip_name }} {{ $labels.sensor }} has been above 95 °C for 2 minutes.'
+        # disques durs (drivetemp, TrueNAS) : un HDD doit rester sous ~50 °C
+        - alert: TowerDiskTemperatureHigh
+          expr: tower:temp_celsius{chip_name="drivetemp"} > 55 or tower:temp_celsius{chip_name="nvme"} > 75
+          for: 10m
+          labels: { severity: warning, category: temperature }
+          annotations:
+            summary: '{{ $labels.chip_name }} {{ $labels.chip }} at {{ printf "%.0f" $value }} °C'
+            description: '{{ $labels.host }}: disk {{ $labels.chip }} ({{ $labels.chip_name }}) is too hot.'
+        - alert: TowerDiskTemperatureCritical
+          expr: tower:temp_celsius{chip_name="drivetemp"} > 60 or tower:temp_celsius{chip_name="nvme"} > 82
+          for: 5m
+          labels: { severity: critical, category: temperature }
+          annotations:
+            summary: '{{ $labels.chip_name }} {{ $labels.chip }} at {{ printf "%.0f" $value }} °C'
+            description: '{{ $labels.host }}: disk {{ $labels.chip }} ({{ $labels.chip_name }}) is critically hot.'
+        - alert: TowerGPUTemperatureHigh
+          expr: label_replace(nvidia_smi_temperature_gpu, "host", "$1", "node", "(.*)") > 85
+          for: 5m
+          labels: { severity: warning, category: temperature }
+          annotations:
+            summary: 'GPU at {{ printf "%.0f" $value }} °C'
+            description: '{{ $labels.host }}: GPU has been above 85 °C for 5 minutes.'
+        - alert: TowerGPUTemperatureCritical
+          expr: label_replace(nvidia_smi_temperature_gpu, "host", "$1", "node", "(.*)") > 92
+          for: 2m
+          labels: { severity: critical, category: temperature }
+          annotations:
+            summary: 'GPU at {{ printf "%.0f" $value }} °C'
+            description: '{{ $labels.host }}: GPU has been above 92 °C for 2 minutes.'

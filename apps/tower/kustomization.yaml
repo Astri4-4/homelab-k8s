@@ -7,7 +7,7 @@ resources:
 # le hash dans le nom des ConfigMaps redéploie le pod à chaque modif de la page
 configMapGenerator:
   - name: tower-web
-    files: [index.html, phonebox.html, login.html]
+    files: [index.html, phonebox.html, login.html, sw.js, manifest.webmanifest, icon-180.png, icon-512.png]
   - name: tower-api
     files: [api.js]
   - name: tower-nginx

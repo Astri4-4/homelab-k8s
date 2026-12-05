@@ -30,6 +30,35 @@ spec:
           alertmanager:
             alertmanagerSpec:
               nodeSelector: { kubernetes.io/hostname: talosmaster }
+              secrets: [tower-alert-hook]   # jeton du webhook Tower (apps/monitoring/tower-alert-hook.sealed.yaml)
+            # Notifications : tout (sauf info/Watchdog) part vers Tower, qui pousse sur les iPhone abonnés
+            # selon leurs préférences (critique, avertissement, température).
+            config:
+              global: { resolve_timeout: 5m }
+              inhibit_rules:   # règles par défaut du chart
+                - { source_matchers: ["severity = critical"], target_matchers: ["severity =~ warning|info"], equal: [namespace, alertname] }
+                - { source_matchers: ["severity = warning"], target_matchers: ["severity = info"], equal: [namespace, alertname] }
+                - { source_matchers: ["alertname = InfoInhibitor"], target_matchers: ["severity = info"], equal: [namespace] }
+                - { target_matchers: ["alertname = InfoInhibitor"] }
+              route:
+                receiver: tower
+                group_by: [alertname, namespace]
+                group_wait: 30s
+                group_interval: 5m
+                repeat_interval: 12h
+                routes:
+                  - { receiver: "null", matchers: ['alertname =~ "Watchdog|InfoInhibitor"'] }
+                  - { receiver: "null", matchers: ['severity = "info"'] }
+              receivers:
+                - name: "null"
+                - name: tower
+                  webhook_configs:
+                    - url: http://tower.logging.svc/hooks/alertmanager
+                      send_resolved: true
+                      max_alerts: 10
+                      http_config:
+                        authorization: { credentials_file: /etc/alertmanager/secrets/tower-alert-hook/token }
+              templates: ["/etc/alertmanager/config/*.tmpl"]
 
           grafana:
             nodeSelector: { kubernetes.io/hostname: talosmaster }

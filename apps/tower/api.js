@@ -124,7 +124,7 @@ function moveBlockers(pod, owner, node) {
     if (r.includes("/") && !(Number(node.status?.allocatable?.[r]) > 0)) why.push(`Node has no ${r}`);
   return [...new Set(why)];
 }
-function describePod(pod, { owner, pvcs = {}, services = [], ingresses = [], events = [], nodes = [] }) {
+function describePod(pod, { owner, backing = {}, pvcs = {}, services = [], ingresses = [], events = [], nodes = [] }) {
   const m = pod.metadata, spec = pod.spec, st = pod.status || {};
   const cs = Object.fromEntries((st.containerStatuses || []).map(c => [c.name, c]));
   const mounts = {};
@@ -152,7 +152,7 @@ function describePod(pod, { owner, pvcs = {}, services = [], ingresses = [], eve
       return { name: v.name, type, source: claim || v.hostPath?.path || v.configMap?.name || v.secret?.secretName || v.nfs?.server && `${v.nfs.server}:${v.nfs.path}` || "",
         mounts: mounts[v.name] || [],
         pvc: pvc ? { phase: pvc.status?.phase, capacity: pvc.status?.capacity?.storage || pvc.spec?.resources?.requests?.storage, storageClass: pvc.spec?.storageClassName,
-          accessModes: pvc.spec?.accessModes || [], volume: pvc.spec?.volumeName } : claim ? { phase: "Missing" } : null };
+          accessModes: pvc.spec?.accessModes || [], volume: pvc.spec?.volumeName, ...(backing[claim] || {}) } : claim ? { phase: "Missing" } : null };
     }),
     services: svcs,
     events: events.map(e => ({ type: e.type, reason: e.reason, message: e.message, count: e.count || e.series?.count || 1, last: e.lastTimestamp || e.eventTime || e.metadata.creationTimestamp }))
@@ -161,6 +161,89 @@ function describePod(pod, { owner, pvcs = {}, services = [], ingresses = [], eve
     moveBlockers: moveBlockers(pod, owner, null),
     nodes: nodes.map(n => ({ name: n.metadata.name, ready: nodeReady(n), current: n.metadata.name === spec.nodeName, blockers: moveBlockers(pod, owner, n).filter(b => !moveBlockers(pod, owner, null).includes(b)) })),
   };
+}
+
+/* ---------- storage: PVC → PV → Longhorn volume / SMB share ---------- */
+const LH_API = "/apis/longhorn.io/v1beta2/namespaces/longhorn-system";
+function backingOf(pv, lh, reps = []) {
+  const csi = pv?.spec?.csi, a = csi?.volumeAttributes || {};
+  const type = csi?.driver === "driver.longhorn.io" ? "longhorn" : csi?.driver === "smb.csi.k8s.io" ? "smb" : pv?.spec?.nfs ? "nfs" : pv?.spec?.hostPath ? "hostPath" : pv?.spec?.local ? "local" : pv ? "other" : null;
+  return {
+    type, driver: csi?.driver || null, reclaim: pv?.spec?.persistentVolumeReclaimPolicy || null,
+    share: a.source ? `${a.source}${a.subDir ? `/${a.subDir}` : ""}` : pv?.spec?.nfs ? `${pv.spec.nfs.server}:${pv.spec.nfs.path}` : pv?.spec?.hostPath?.path || pv?.spec?.local?.path || null,
+    longhorn: lh ? { state: lh.status?.state, robustness: lh.status?.robustness, attachedTo: lh.status?.currentNodeID || null, replicasWanted: lh.spec?.numberOfReplicas,
+      actualSize: Number(lh.status?.actualSize) || null, size: Number(lh.spec?.size) || null, dataLocality: lh.spec?.dataLocality, lastBackup: lh.status?.lastBackupAt || null,
+      replicas: reps.map(r => ({ node: r.spec?.nodeID, state: r.status?.currentState, failed: !!r.spec?.failedAt })) } : null,
+  };
+}
+function storageView({ pvcs = [], pvs = [], pods = [], volumes = [], replicas = [], lhNodes = [] }) {
+  const pvBy = Object.fromEntries(pvs.map(v => [v.metadata.name, v])), lhBy = Object.fromEntries(volumes.map(v => [v.metadata.name, v]));
+  const reps = {}; for (const r of replicas) (reps[r.spec?.volumeName] ||= []).push(r);
+  const users = {};
+  for (const p of pods) if (!["Succeeded", "Failed"].includes(p.status?.phase)) for (const v of p.spec.volumes || [])
+    if (v.persistentVolumeClaim) (users[`${p.metadata.namespace}/${v.persistentVolumeClaim.claimName}`] ||= []).push({ pod: p.metadata.name, node: p.spec.nodeName || null });
+  return {
+    pvcs: pvcs.map(c => ({ ns: c.metadata.namespace, name: c.metadata.name, phase: c.status?.phase, capacity: c.status?.capacity?.storage || c.spec?.resources?.requests?.storage,
+      storageClass: c.spec?.storageClassName || null, access: c.spec?.accessModes || [], volume: c.spec?.volumeName || null,
+      ...backingOf(pvBy[c.spec?.volumeName], lhBy[c.spec?.volumeName], reps[c.spec?.volumeName]), pods: users[`${c.metadata.namespace}/${c.metadata.name}`] || [] })),
+    disks: lhNodes.flatMap(n => Object.entries(n.status?.diskStatus || {}).map(([id, d]) => ({ node: n.metadata.name, id, path: n.spec?.disks?.[id]?.path || d.diskPath,
+      max: d.storageMaximum, available: d.storageAvailable, scheduled: d.storageScheduled, reserved: n.spec?.disks?.[id]?.storageReserved || 0,
+      schedulable: (d.conditions || []).some(x => x.type === "Schedulable" && x.status === "True"), replicas: Object.keys(d.scheduledReplica || {}).length }))),
+  };
+}
+
+/* ---------- Web Push: RFC 8291 (aes128gcm) + RFC 8292 (VAPID), no dependency ---------- */
+const PUSH_HOSTS = /^(?:[a-z0-9-]+\.)*(?:push\.apple\.com|push\.services\.mozilla\.com|fcm\.googleapis\.com|notify\.windows\.com)$/;
+const PUSH_SUBJECT = process.env.PUSH_SUBJECT || "https://tower.home.sachaguerin.fr";
+const PREFS = ["critical", "warning", "temperature", "actions"];
+const hmac = (key, data) => crypto.createHmac("sha256", key).update(data).digest();
+function newVapid() {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" }), j = publicKey.export({ format: "jwk" });
+  return { publicKey: Buffer.concat([Buffer.from([4]), Buffer.from(j.x, "base64url"), Buffer.from(j.y, "base64url")]).toString("base64url"),
+    privateKey: privateKey.export({ format: "der", type: "pkcs8" }).toString("base64") };
+}
+function encryptPush(payload, p256dh, auth, asPrivate = null, salt = crypto.randomBytes(16)) {
+  const ua = Buffer.from(p256dh, "base64url"), ecdh = crypto.createECDH("prime256v1");
+  if (asPrivate) ecdh.setPrivateKey(asPrivate); else ecdh.generateKeys();
+  const asPub = ecdh.getPublicKey(), shared = ecdh.computeSecret(ua);
+  const ikm = hmac(hmac(Buffer.from(auth, "base64url"), shared), Buffer.concat([Buffer.from("WebPush: info\0"), ua, asPub, Buffer.from([1])]));
+  const prk = hmac(salt, ikm);
+  const cek = hmac(prk, Buffer.from("Content-Encoding: aes128gcm\0\x01", "latin1")).subarray(0, 16);
+  const nonce = hmac(prk, Buffer.from("Content-Encoding: nonce\0\x01", "latin1")).subarray(0, 12);
+  const c = crypto.createCipheriv("aes-128-gcm", cek, nonce);
+  const body = Buffer.concat([c.update(Buffer.concat([Buffer.from(payload), Buffer.from([2])])), c.final(), c.getAuthTag()]);
+  const head = Buffer.alloc(21); salt.copy(head); head.writeUInt32BE(4096, 16); head[20] = asPub.length;
+  return Buffer.concat([head, asPub, body]);
+}
+function vapidAuth(endpoint, vapid, now = Date.now()) {
+  const enc = o => Buffer.from(JSON.stringify(o)).toString("base64url");
+  const data = `${enc({ typ: "JWT", alg: "ES256" })}.${enc({ aud: new URL(endpoint).origin, exp: Math.floor(now / 1000) + 12 * 3600, sub: PUSH_SUBJECT })}`;
+  const key = crypto.createPrivateKey({ key: Buffer.from(vapid.privateKey, "base64"), format: "der", type: "pkcs8" });
+  return `vapid t=${data}.${crypto.sign("sha256", Buffer.from(data), { key, dsaEncoding: "ieee-p1363" }).toString("base64url")}, k=${vapid.publicKey}`;
+}
+function validSubscription(sub) {
+  try {
+    const u = new URL(sub.endpoint), k = sub.keys || {};
+    return u.protocol === "https:" && PUSH_HOSTS.test(u.hostname) && Buffer.from(k.p256dh || "", "base64url").length === 65 && Buffer.from(k.auth || "", "base64url").length === 16;
+  } catch { return false; }
+}
+// Alertmanager webhook payload (one group) -> one notification
+function alertMessage(p) {
+  const all = p.alerts || [], firing = all.filter(a => a.status === "firing"), resolved = p.status === "resolved";
+  const first = (firing[0] || all[0] || { labels: {} }), l = { ...first.labels, ...(p.commonLabels || {}) };
+  const name = p.groupLabels?.alertname || l.alertname || "Alert", sev = l.severity || "warning";
+  const category = l.category === "temperature" ? "temperature" : sev === "critical" ? "critical" : "warning";
+  const where = a => { const x = a.labels || {}; return [x.host || x.node, x.namespace && [x.namespace, x.pod || x.deployment || x.statefulset || x.job_name || x.persistentvolumeclaim].filter(Boolean).join("/")].filter(Boolean).join(" · "); };
+  const list = resolved ? all : firing;
+  const lines = list.slice(0, 3).map(a => [where(a), a.annotations?.summary || a.annotations?.description].filter(Boolean).join(": "));
+  if (list.length > 3) lines.push(`+${list.length - 3} more`);
+  return { category, title: `${resolved ? "✅ Resolved:" : sev === "critical" ? "🔴" : category === "temperature" ? "🌡️" : "🟠"} ${name}`,
+    body: lines.join("\n").slice(0, 900), tag: `alert-${crypto.createHash("sha256").update(p.groupKey || name).digest("hex").slice(0, 12)}`, url: "/" };
+}
+const ACTION_TITLES = { move: "🔀 Moved", stop: "⏹ Stopped", start: "▶️ Started", scale: "↕️ Scaled", restart: "🔄 Restarted", delete: "🗑 Deleted", create: "✨ Created", "delete-pod": "🔄 Pod restarted" };
+function actionMessage(user, action, target, extra = {}) {
+  const detail = action === "move" ? ` from ${extra.from} to ${extra.to}` : action === "scale" || action === "start" ? ` to ${extra.to}` : "";
+  return { category: "actions", title: `${ACTION_TITLES[action]} ${target.split(" ").pop()}`, body: `${target}${detail}, by ${user}`, tag: `action-${target}`, url: "/" };
 }
 
 async function ownerOf(pod) {
@@ -243,6 +326,38 @@ async function updateStore(fn) {
   }
   return "Store busy, try again";
 }
+async function vapidKeys() {
+  const s = await loadStore(); if (s.vapid) return s.vapid;
+  await updateStore(d => { d.vapid ||= newVapid(); });
+  return (await loadStore(true)).vapid;
+}
+function postPush(endpoint, body, headers) {
+  return new Promise(resolve => {
+    const req = https.request(endpoint, { method: "POST", timeout: 10000, headers: { ...headers, "Content-Length": body.length } }, res => { res.resume(); res.on("end", () => resolve(res.statusCode)); });
+    req.on("timeout", () => req.destroy(new Error("timeout")));
+    req.on("error", e => resolve(`error ${e.message}`));
+    req.end(body);
+  });
+}
+// send msg to every device whose owner turned msg.category on (or only `onlyId`); devices the push service forgot are removed
+async function notify(msg, onlyId = null) {
+  const s = await loadStore(), subs = Object.entries(s.push || {}).filter(([id, d]) => onlyId ? id === onlyId : d.prefs?.[msg.category]);
+  if (!subs.length) return [];
+  const vapid = await vapidKeys(), payload = JSON.stringify(msg);
+  const out = await Promise.all(subs.map(async ([id, d]) => {
+    const status = await postPush(d.sub.endpoint, encryptPush(payload, d.sub.keys.p256dh, d.sub.keys.auth), {
+      "Content-Type": "application/octet-stream", "Content-Encoding": "aes128gcm", TTL: "86400",
+      Urgency: msg.category === "critical" || msg.category === "temperature" ? "high" : "normal", Topic: msg.tag.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32),
+      Authorization: vapidAuth(d.sub.endpoint, vapid) });
+    return { id, user: d.user, status };
+  }));
+  const gone = out.filter(o => o.status === 404 || o.status === 410).map(o => o.id);
+  if (gone.length) await updateStore(d => { for (const id of gone) delete d.push?.[id]; });
+  for (const o of out) if (!(o.status >= 200 && o.status < 300)) console.error(JSON.stringify({ "log.level": "warn", message: `tower push to ${o.user} failed: ${o.status}` }));
+  return out;
+}
+const pushId = endpoint => crypto.createHash("sha256").update(endpoint).digest("hex").slice(0, 16);
+
 function newInvite() { return crypto.randomBytes(9).toString("base64url"); }
 
 /* ---------- auth ---------- */
@@ -277,7 +392,10 @@ function sessionCookie(key, user, req) {
 
 /* ---------- HTTP ---------- */
 const send = (res, status, obj, headers = {}) => { res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store", ...headers }); res.end(JSON.stringify(obj)); };
-const audit = (who, action, target, extra = {}) => console.log(JSON.stringify({ "log.level": "info", message: `tower action ${action} ${target} by ${who.user}`, tower_audit: { user: who.user, action, target, ...extra } }));
+const audit = (who, action, target, extra = {}) => {
+  console.log(JSON.stringify({ "log.level": "info", message: `tower action ${action} ${target} by ${who.user}`, tower_audit: { user: who.user, action, target, ...extra } }));
+  if (ACTION_TITLES[action]) notify(actionMessage(who.user, action, target, extra)).catch(e => console.error(JSON.stringify({ "log.level": "warn", message: `tower push: ${e.message}` })));
+};
 function readBody(req) {
   return new Promise((resolve, reject) => {
     let buf = ""; req.setEncoding("utf8");
@@ -299,6 +417,12 @@ async function route(req, res) {
     // cookie, so the page's own fetches are signed in too. nginx forwards it only on "/".
     const extra = who.viaBasic ? { "Set-Cookie": sessionCookie((await loadStore()).sessionKey, who.user, req) } : {};
     return send(res, 200, {}, { "X-Tower-User": who.user, ...extra });
+  }
+  if (p === "/hooks/alertmanager" && m === "POST") {
+    const token = process.env.ALERT_HOOK_TOKEN || "", h = req.headers.authorization || "";
+    if (!token || !h.startsWith("Bearer ") || !safeEqual(h.slice(7), token)) return send(res, 401, { error: "Bad token" });
+    const sent = await notify(alertMessage(await readBody(req)));
+    return send(res, 200, { sent: sent.length });
   }
   // les requêtes qui écrivent exigent un en-tête custom (CSRF : impossible depuis un formulaire d'un autre site)
   if (m !== "GET" && req.headers["x-tower-request"] !== "1") return send(res, 403, { error: "Missing X-Tower-Request header" });
@@ -351,6 +475,40 @@ async function route(req, res) {
     admin();
     if (m === "GET") return send(res, 200, { invite: (await loadStore(true)).invite });
     if (m === "POST") { let invite; await updateStore(d => { d.invite = invite = newInvite(); }); audit(who, "new-invite", "-"); return send(res, 200, { invite }); }
+  }
+  // notifications: this user's devices; subscribe/update; remove; test
+  if (parts[0] === "push") {
+    const mine = s => Object.entries(s.push || {}).filter(([, d]) => d.user === who.user).map(([id, d]) => ({ id, label: d.label, prefs: d.prefs, created: d.created }));
+    if (m === "GET" && parts.length === 1) return send(res, 200, { publicKey: (await vapidKeys()).publicKey, devices: mine(await loadStore()), categories: PREFS });
+    if (m === "POST" && parts[1] === "subscribe") {
+      const b = await readBody(req);
+      if (!validSubscription(b.subscription || {})) return send(res, 400, { error: "Not a push subscription from a known push service" });
+      const prefs = Object.fromEntries(PREFS.map(k => [k, b.prefs?.[k] !== undefined ? !!b.prefs[k] : k !== "warning"]));
+      const id = pushId(b.subscription.endpoint), sub = { endpoint: b.subscription.endpoint, keys: { p256dh: b.subscription.keys.p256dh, auth: b.subscription.keys.auth } };
+      const err = await updateStore(d => {
+        d.push ||= {};
+        if (Object.keys(d.push).length >= 50 && !d.push[id]) return "Too many devices";
+        d.push[id] = { user: who.user, sub, prefs, label: String(b.label || "device").slice(0, 60), created: d.push[id]?.created || new Date().toISOString() };
+      });
+      if (err) return send(res, 409, { error: err });
+      return send(res, 200, { id, prefs });
+    }
+    if (parts.length === 2 && /^[0-9a-f]{16}$/.test(parts[1])) {
+      const d = (await loadStore()).push?.[parts[1]];
+      if (!d || (d.user !== who.user && who.role !== "admin")) return send(res, 404, { error: "Unknown device" });
+      if (m === "DELETE") { await updateStore(x => { delete x.push?.[parts[1]]; }); return send(res, 200, {}); }
+      if (m === "POST") {
+        const [r] = await notify({ category: "test", title: "🔔 Tower Control", body: `Notifications work on ${d.label}.`, tag: "test", url: "/" }, parts[1]);
+        return r && r.status >= 200 && r.status < 300 ? send(res, 200, { status: r.status }) : send(res, 502, { error: `Push service answered ${r?.status}` });
+      }
+    }
+  }
+  // GET /api/tower/storage: every PVC with its PV, Longhorn volume (health, replicas) or SMB share, the pods using it; Longhorn disks
+  if (parts[0] === "storage" && m === "GET") {
+    const items = r => r.status < 300 ? r.json.items : [];
+    const [pvcs, pvs, pods, volumes, replicas, lhNodes] = await Promise.all(["/api/v1/persistentvolumeclaims", "/api/v1/persistentvolumes", "/api/v1/pods",
+      `${LH_API}/volumes`, `${LH_API}/replicas`, `${LH_API}/nodes`].map(u => k8s("GET", u).then(items)));
+    return send(res, 200, storageView({ pvcs, pvs, pods, volumes, replicas, lhNodes }));
   }
   if (parts[0] === "namespaces" && m === "GET") {
     const r = k8sOk(await k8s("GET", "/api/v1/namespaces"));
@@ -418,7 +576,13 @@ async function route(req, res) {
         Promise.all(claims.map(c => k8s("GET", `/api/v1/namespaces/${ns}/persistentvolumeclaims/${c}`).then(ok))),
         k8s("GET", `/api/v1/namespaces/${ns}/services`).then(ok), k8s("GET", `/apis/networking.k8s.io/v1/namespaces/${ns}/ingresses`).then(ok),
         k8s("GET", `/api/v1/namespaces/${ns}/events?fieldSelector=${encodeURIComponent(`involvedObject.name=${name}`)}`).then(ok), k8s("GET", "/api/v1/nodes").then(ok)]);
-      return send(res, 200, describePod(pod, { owner, pvcs: Object.fromEntries(claims.map((c, i) => [c, pvcs[i]]).filter(([, p]) => p)),
+      const backing = Object.fromEntries(await Promise.all(claims.map(async (c, i) => {
+        const vol = pvcs[i]?.spec?.volumeName; if (!vol) return [c, null];
+        const [pv, lh, reps] = await Promise.all([k8s("GET", `/api/v1/persistentvolumes/${vol}`).then(ok), k8s("GET", `${LH_API}/volumes/${vol}`).then(ok),
+          k8s("GET", `${LH_API}/replicas?labelSelector=${encodeURIComponent(`longhornvolume=${vol}`)}`).then(ok)]);
+        return [c, backingOf(pv, lh, reps?.items)];
+      })));
+      return send(res, 200, describePod(pod, { owner, backing, pvcs: Object.fromEntries(claims.map((c, i) => [c, pvcs[i]]).filter(([, p]) => p)),
         services: svc?.items, ingresses: ing?.items, events: ev?.items, nodes: nodes?.items }));
     }
     // POST /api/tower/pods/<ns>/<name>/move {node}: pins its Deployment/StatefulSet to that node
@@ -452,4 +616,4 @@ if (require.main === module) {
     if (!res.headersSent) send(res, e.status || 500, { error: e.message });
   })).listen(8081, "127.0.0.1", () => console.log(JSON.stringify({ "log.level": "info", message: "tower api listening on 127.0.0.1:8081" })));
 }
-module.exports = { moveBlockers, describePod, isRWO, hashPassword, checkPassword, signSession, verifySession, parseCookies, validateSignup, buildWorkload, summarize, safeEqual };
+module.exports = { storageView, backingOf, encryptPush, vapidAuth, newVapid, validSubscription, alertMessage, actionMessage, moveBlockers, describePod, isRWO, hashPassword, checkPassword, signSession, verifySession, parseCookies, validateSignup, buildWorkload, summarize, safeEqual };

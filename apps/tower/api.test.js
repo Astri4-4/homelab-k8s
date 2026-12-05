@@ -71,4 +71,58 @@ assert.deepStrictEqual(d.volumes.map(v => [v.name, v.type, v.source, v.pvc?.capa
 assert.deepStrictEqual(d.services.map(s => [s.name, s.ingresses[0]?.url]), [["web", "https://web.home/"]]);
 assert.deepStrictEqual([d.containers[0].ports[0].port, d.containers[0].restarts, d.owner.pinned, d.moveBlockers.length], [80, 2, "a", 0]);
 assert.deepStrictEqual(d.nodes.map(n => [n.name, n.current, n.blockers.length]), [["a", true, 2], ["b", false, 0], ["z", false, 2]]);
+
+// storage: PVC -> PV -> Longhorn / SMB, pods using it, disks
+const sv = A.storageView({
+  pvcs: [{ metadata: { namespace: "media", name: "cfg" }, spec: { volumeName: "pv-1", storageClassName: "longhorn", accessModes: ["ReadWriteOnce"] }, status: { phase: "Bound", capacity: { storage: "5Gi" } } },
+         { metadata: { namespace: "media", name: "music" }, spec: { volumeName: "pv-2", accessModes: ["ReadWriteMany"] }, status: { phase: "Bound" } },
+         { metadata: { namespace: "x", name: "pending" }, spec: { resources: { requests: { storage: "1Gi" } } }, status: { phase: "Pending" } }],
+  pvs: [{ metadata: { name: "pv-1" }, spec: { csi: { driver: "driver.longhorn.io" }, persistentVolumeReclaimPolicy: "Delete" } },
+        { metadata: { name: "pv-2" }, spec: { csi: { driver: "smb.csi.k8s.io", volumeAttributes: { source: "//nas/Musique", subDir: "lib" } } } }],
+  pods: [{ metadata: { namespace: "media", name: "lidarr-1" }, spec: { nodeName: "n1", volumes: [{ persistentVolumeClaim: { claimName: "cfg" } }, { persistentVolumeClaim: { claimName: "music" } }] }, status: { phase: "Running" } },
+         { metadata: { namespace: "media", name: "old" }, spec: { nodeName: "n2", volumes: [{ persistentVolumeClaim: { claimName: "cfg" } }] }, status: { phase: "Succeeded" } }],
+  volumes: [{ metadata: { name: "pv-1" }, spec: { numberOfReplicas: 3, size: "5368709120" }, status: { state: "attached", robustness: "degraded", currentNodeID: "n1", actualSize: 123 } }],
+  replicas: [{ spec: { volumeName: "pv-1", nodeID: "n1" }, status: { currentState: "running" } }, { spec: { volumeName: "pv-1", nodeID: "n2", failedAt: "2026-12-05T00:00:00Z" }, status: { currentState: "stopped" } }],
+  lhNodes: [{ metadata: { name: "n1" }, spec: { disks: { d1: { path: "/var/lib/longhorn/", storageReserved: 10 } } }, status: { diskStatus: { d1: { storageMaximum: 100, storageAvailable: 60, storageScheduled: 30, scheduledReplica: { a: 1, b: 1 }, conditions: [{ type: "Schedulable", status: "True" }] } } } }] });
+const [cfg, music, pend] = sv.pvcs;
+assert.deepStrictEqual([cfg.type, cfg.longhorn.robustness, cfg.longhorn.attachedTo, cfg.longhorn.replicas.map(r => `${r.node}:${r.failed}`).join(","), cfg.pods.length], ["longhorn", "degraded", "n1", "n1:false,n2:true", 1], "finished pods don't count");
+assert.deepStrictEqual([music.type, music.share, music.longhorn, music.pods[0].pod], ["smb", "//nas/Musique/lib", null, "lidarr-1"]);
+assert.deepStrictEqual([pend.type, pend.capacity, pend.pods], [null, "1Gi", []]);
+assert.deepStrictEqual(sv.disks, [{ node: "n1", id: "d1", path: "/var/lib/longhorn/", max: 100, available: 60, scheduled: 30, reserved: 10, schedulable: true, replicas: 2 }]);
+
+// Web Push: decrypt with an independent RFC 8291 implementation (hkdfSync) and verify the VAPID JWT
+const crypto = require("crypto"); // eslint-disable-line
+const ua = crypto.createECDH("prime256v1"); ua.generateKeys();
+const auth = crypto.randomBytes(16), msg = JSON.stringify({ title: "🌡️ hot", body: "x".repeat(500) });
+const record = A.encryptPush(msg, ua.getPublicKey().toString("base64url"), auth.toString("base64url"));
+const salt = record.subarray(0, 16), rs = record.readUInt32BE(16), idlen = record[20], asPub = record.subarray(21, 21 + idlen), ct = record.subarray(21 + idlen);
+assert.deepStrictEqual([rs, idlen], [4096, 65]);
+const ikm = Buffer.from(crypto.hkdfSync("sha256", ua.computeSecret(asPub), auth, Buffer.concat([Buffer.from("WebPush: info\0"), ua.getPublicKey(), asPub]), 32));
+const cek = Buffer.from(crypto.hkdfSync("sha256", ikm, salt, Buffer.from("Content-Encoding: aes128gcm\0"), 16));
+const nonce = Buffer.from(crypto.hkdfSync("sha256", ikm, salt, Buffer.from("Content-Encoding: nonce\0"), 12));
+const dec = crypto.createDecipheriv("aes-128-gcm", cek, nonce); dec.setAuthTag(ct.subarray(-16));
+const plain = Buffer.concat([dec.update(ct.subarray(0, -16)), dec.final()]);
+assert.strictEqual(plain[plain.length - 1], 2, "last-record delimiter");
+assert.strictEqual(plain.subarray(0, -1).toString(), msg);
+const vapid = A.newVapid(), hdr = A.vapidAuth("https://web.push.apple.com/QAB12", vapid, 1e12);
+const [, jwt, k] = hdr.match(/^vapid t=([^,]+), k=(.+)$/), [h64, c64, s64] = jwt.split(".");
+assert.strictEqual(k, vapid.publicKey);
+const claims = JSON.parse(Buffer.from(c64, "base64url"));
+assert.deepStrictEqual([claims.aud, claims.exp, /^https:|^mailto:/.test(claims.sub)], ["https://web.push.apple.com", 1e9 + 43200, true]);
+const pubKey = crypto.createPublicKey({ key: { kty: "EC", crv: "P-256", x: Buffer.from(k, "base64url").subarray(1, 33).toString("base64url"), y: Buffer.from(k, "base64url").subarray(33).toString("base64url") }, format: "jwk" });
+assert.ok(crypto.verify("sha256", Buffer.from(`${h64}.${c64}`), { key: pubKey, dsaEncoding: "ieee-p1363" }, Buffer.from(s64, "base64url")), "VAPID signature");
+const keys = { p256dh: ua.getPublicKey().toString("base64url"), auth: auth.toString("base64url") };
+assert.ok(A.validSubscription({ endpoint: "https://web.push.apple.com/QAB", keys }));
+for (const e of ["https://evil.example/push", "http://web.push.apple.com/x", "https://web.push.apple.com.evil.io/x", "nope"]) assert.ok(!A.validSubscription({ endpoint: e, keys }), e);
+assert.ok(!A.validSubscription({ endpoint: "https://web.push.apple.com/x", keys: { p256dh: "AAAA", auth: keys.auth } }));
+
+// Alertmanager group -> notification
+const am = A.alertMessage({ status: "firing", groupKey: "{}:{alertname=\"TowerTemperatureHigh\"}", groupLabels: { alertname: "TowerTemperatureHigh" }, commonLabels: { severity: "warning", category: "temperature" },
+  alerts: [1, 2, 3, 4].map(i => ({ status: "firing", labels: { host: `n${i}` }, annotations: { summary: `${80 + i} °C` } })) });
+assert.deepStrictEqual([am.category, am.title, am.body.split("\n")], ["temperature", "🌡️ TowerTemperatureHigh", ["n1: 81 °C", "n2: 82 °C", "n3: 83 °C", "+1 more"]]);
+const crit = A.alertMessage({ status: "resolved", groupLabels: { alertname: "KubePodCrashLooping" }, commonLabels: { severity: "critical" }, alerts: [{ status: "resolved", labels: { namespace: "media", pod: "lidarr-1" }, annotations: { description: "back" } }] });
+assert.deepStrictEqual([crit.category, crit.title, crit.body], ["critical", "✅ Resolved: KubePodCrashLooping", "media/lidarr-1: back"]);
+assert.strictEqual(A.alertMessage({ alerts: [] }).category, "warning");
+const mv = A.actionMessage("sacha", "move", "Deployment media/lidarr", { from: "a", to: "b" });
+assert.deepStrictEqual([mv.category, mv.title, mv.body], ["actions", "🔀 Moved media/lidarr", "Deployment media/lidarr from a to b, by sacha"]);
 console.log("api.test OK");

@@ -5,6 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#111111">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Tower">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
 <title>Tower Control</title>
 <style>
   /* Dark-only by design (wall display). Series slots 1-3 validated all-pairs on #191919. */
@@ -134,6 +138,13 @@
   dialog.wide table { width: 100%; } dialog .tw { overflow-x: auto; }
   dialog .head { display: flex; gap: 8px; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; }
   dialog .head h2 { word-break: break-all; }
+  .st-disks { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 12px; margin-bottom: 14px; }
+  .st-card h3 { margin: 0; font-size: 14px; } .st-card .sub { color: var(--text-secondary); font-size: 12px; margin: 2px 0 10px; word-break: break-all; }
+  .st-card .meter { grid-template-columns: 74px 1fr minmax(120px, auto); }
+  td.usage { white-space: nowrap; } td.where { white-space: normal; min-width: 180px; color: var(--text-secondary); }
+  .minibar { display: inline-block; width: 60px; height: 6px; margin-right: 8px; vertical-align: middle; background: var(--surface-2); border-radius: 3px; overflow: hidden; }
+  .minibar i { display: block; height: 100%; background: var(--neutral); }
+  label.check { display: flex; gap: 8px; align-items: center; margin: 6px 0; color: var(--text-primary); font-size: 13px; } label.check input { width: auto; }
   .move { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; } .move select { min-width: 200px; flex: 1; }
   .blockers { margin: 6px 0 0; padding-left: 18px; color: var(--text-secondary); }
   dialog h2 { margin: 0 0 12px; font-size: 16px; }
@@ -277,6 +288,20 @@
     </div>
   </section>
 
+  <section aria-labelledby="h-storage">
+    <h2 id="h-storage">Storage <span class="meta" id="st-count"></span></h2>
+    <div class="st-disks" id="st-disks"></div>
+    <div class="panel">
+      <div class="toolbar">
+        <input type="search" id="st-q" placeholder="Filter volumes, pods, nodes, shares…" aria-label="Filter volumes">
+        <select id="st-type" aria-label="Type"><option value="">All types</option><option value="longhorn">Longhorn</option><option value="smb">SMB</option></select>
+        <button id="st-bad" aria-pressed="false">Problems only</button>
+      </div>
+      <div class="scroll" style="max-height:560px"><table id="st"></table></div>
+      <div class="meta" style="margin-top:8px">Used comes from the kubelet (filesystem seen by the pod; for SMB, the whole share). Longhorn "Allocated" is the sum of volume sizes placed on that disk; Longhorn keeps the reserved part free. Click a pod to see its details.</div>
+    </div>
+  </section>
+
   <section aria-labelledby="h-logs">
     <h2 id="h-logs">Logs <span class="meta" id="log-count"></span></h2>
     <div class="panel">
@@ -308,6 +333,7 @@
     <div id="d-kind" class="d-kind"></div>
     <div class="panel" data-kinds="k8s"><h3 class="sec">Capacity · used vs reserved by pods</h3><div class="cap" id="d-cap"></div></div>
     <div><h3 class="sec">Trends</h3><div class="d-charts" id="d-charts"></div></div>
+    <div class="panel" data-kinds="k8s nas"><h3 class="sec">Storage</h3><div id="d-storage"><div class="meta">Loading…</div></div></div>
     <div class="panel" data-kinds="k8s"><h3 class="sec" id="d-pods-title">Pods on this node</h3><div class="scroll" style="max-height:460px"><table id="d-pods"></table></div></div>
     <div class="d-hw">
       <div class="panel" data-kinds="k8s nas"><h3 class="sec">Disks</h3><table id="d-disks"></table></div>
@@ -367,6 +393,13 @@
     <div style="display:flex; gap:8px; margin-top:6px"><input id="inv-code" readonly style="flex:1; font-family:var(--mono)"><button id="inv-new" class="danger">New code</button></div>
     <h3 class="sec" style="margin:16px 0 6px">Accounts</h3>
     <table id="users"></table>
+  </div>
+  <div id="acct-push">
+    <h3 class="sec" style="margin:16px 0 6px">Notifications</h3>
+    <div class="meta" id="push-hint"></div>
+    <div id="push-prefs" style="margin-top:6px"></div>
+    <div class="btns" style="justify-content:flex-start; margin-top:8px"><button id="push-on" class="primary" hidden>Enable notifications</button><button id="push-test" hidden>Send a test</button><button id="push-off" class="danger" hidden>Turn off here</button></div>
+    <table id="push-devices" style="margin-top:10px; width:100%"></table>
   </div>
   <div class="btns"><button id="logout" class="danger">Sign out</button><button id="acct-close">Close</button></div>
 </dialog>
@@ -863,7 +896,7 @@ async function refreshAll() {
   const guard = (name, p) => p.catch(e => { errors.push(`${name}: ${e.message}`); return null; });
   if (!state.nodes.length) await guard("nodes", loadNodes());
   const [nodesRes, , , alerts] = await Promise.all([
-    guard("hardware", renderNodes()), guard("trends", renderTrends()), guard("pods", loadPods()), guard("alerts", loadAlerts()), guard("workloads", loadWorkloads()),
+    guard("hardware", renderNodes()), guard("trends", renderTrends()), guard("pods", loadPods()), guard("alerts", loadAlerts()), guard("workloads", loadWorkloads()), guard("storage", loadStorageView()),
     state.live ? guard("logs", loadLogs()) : null,
   ]);
   const bad = state.pods.filter(p => p.problem).length, running = state.pods.filter(p => p.phase === "Running").length;
@@ -954,9 +987,17 @@ async function openPod(ns, name) {
     if (!s.ingresses.length) links.textContent = "–";
     return [s.name, s.type, s.clusterIP, s.ports.map(x => `${x.port}→${x.targetPort}/${x.protocol || "TCP"}${x.nodePort ? ` node:${x.nodePort}` : ""}`).join(", "), links];
   }), "No Service selects this pod");
-  const volumes = tbl([["Volume"], ["Type"], ["Source"], ["Size"], ["Class · access"], ["Status"], ["Mounted at"]], p.volumes.map(v => [v.name, v.pvc ? "PVC" : v.type, v.source || "–",
-    v.pvc?.capacity, v.pvc ? `${v.pvc.storageClass || "–"} · ${(v.pvc.accessModes || []).map(a => a.replace(/[a-z]/g, "")).join(", ")}` : "–",
-    v.pvc ? statusTd(v.pvc.phase === "Bound" ? "good" : "critical", v.pvc.phase) : "–", v.mounts.join(", ") || "–"]), "No volumes");
+  const claims = p.volumes.filter(v => v.pvc).map(v => v.source);
+  const use = {};
+  if (claims.length) await Promise.all(["used", "capacity"].map(k => prom(`max by (persistentvolumeclaim) (kubelet_volume_stats_${k}_bytes{namespace="${ns}",persistentvolumeclaim=~"${claims.join("|")}"})`)
+    .then(r => { for (const x of r) (use[x.metric.persistentvolumeclaim] ||= {})[k] = +x.value[1]; }).catch(() => {})));
+  const volumes = tbl([["Volume"], ["Type"], ["Source"], ["Size"], ["Used"], ["Class · access"], ["Health"], ["Where"], ["Mounted at"]], p.volumes.map(v => {
+    const b = v.pvc, u = b && use[v.source]?.capacity ? { used: use[v.source].used, cap: use[v.source].capacity, pct: 100 * use[v.source].used / use[v.source].capacity } : null;
+    const vv = b ? { ...b, ns, name: v.source, pods: [{ pod: name }] } : null;
+    return [v.name, b ? el("td", {}, typeTag(vv)) : v.type, v.source || "–", b?.capacity, b ? usageCell(vv, u) : "–",
+      b ? `${b.storageClass || "–"} · ${(b.accessModes || []).map(a => a.replace(/[a-z]/g, "")).join(", ")}` : "–",
+      b ? healthCell(vv) : "–", b ? el("td", { className: "where", textContent: whereOf(vv) }) : "–", v.mounts.join(", ") || "–"];
+  }), "No volumes");
 
   // move: pins the whole Deployment/StatefulSet to the chosen node
   const move = el("div");
@@ -988,6 +1029,185 @@ $("#pd-close").onclick = () => $("#dlg-pod").close();
 $("#dlg-pod").onclose = () => { state.openPod = null; };
 $("#pd-logs").onclick = () => { const p = state.openPod; $("#dlg-pod").close(); showPodLogs({ ns: p.ns, pod: p.pod }); };
 $("#pd-restart").onclick = async () => { const p = state.openPod; if (await ask(`Restart pod ${p.ns}/${p.pod}?`, "It is deleted and its Deployment/StatefulSet starts a new one. A pod without a controller is gone for good.", "Restart")) { $("#dlg-pod").close(); act($("#pd-restart"), `Restart ${p.pod}`, () => api(`pods/${p.ns}/${p.pod}`, "DELETE")); } };
+
+/* ---------- storage: PVCs, Longhorn disks, SMB shares ---------- */
+async function loadStorage(force) {
+  if (!force && state.storage && Date.now() - state.storageAt < 60000) return state.storage;
+  const [s, used, cap] = await Promise.all([api("storage"),
+    prom("max by (namespace, persistentvolumeclaim) (kubelet_volume_stats_used_bytes)"), prom("max by (namespace, persistentvolumeclaim) (kubelet_volume_stats_capacity_bytes)")]);
+  const key = x => `${x.metric.namespace}/${x.metric.persistentvolumeclaim}`;
+  s.usage = {};
+  for (const x of used) (s.usage[key(x)] ||= {}).used = +x.value[1];
+  for (const x of cap) (s.usage[key(x)] ||= {}).cap = +x.value[1];
+  state.storage = s; state.storageAt = Date.now();
+  return s;
+}
+const usageOf = (s, v) => { const u = s?.usage?.[`${v.ns}/${v.name}`]; return u?.cap ? { ...u, pct: 100 * u.used / u.cap } : null; };
+function usageCell(v, u) {
+  const td = el("td", { className: "usage" });
+  if (u) {
+    const lv = level(u.pct, 80, 90), fill = el("i", { style: `width:${Math.min(100, u.pct).toFixed(1)}%` });
+    if (lv !== "good") fill.style.background = `var(--${lv})`;
+    td.append(el("span", { className: "minibar", role: "meter", ariaValueNow: Math.round(u.pct), ariaValueMin: 0, ariaValueMax: 100, ariaLabel: "Used" }, fill),
+      el("span", { textContent: `${fmtBytes(u.used)} / ${fmtBytes(u.cap)}${v.type === "smb" ? " of share" : ""}` }));
+  } else td.textContent = v.longhorn?.actualSize ? `${fmtBytes(v.longhorn.actualSize)} on disk` : "–";
+  return td;
+}
+function healthCell(v) {
+  const td = el("td"), l = v.longhorn;
+  if (v.phase && v.phase !== "Bound") td.append(statusEl("critical", v.phase));
+  else if (l) {
+    const live = l.replicas.filter(r => !r.failed).length;
+    if (l.state !== "attached") td.textContent = `detached · ${live}/${l.replicasWanted} replicas`;
+    else td.append(statusEl(l.robustness === "healthy" ? "good" : l.robustness === "degraded" ? "warning" : "critical", `${l.robustness} · ${live}/${l.replicasWanted} replicas`));
+  } else td.append(v.pods?.length ? statusEl("good", "mounted") : el("span", { className: "meta", textContent: "not in use" }));
+  return td;
+}
+const whereOf = v => v.longhorn ? `${v.longhorn.attachedTo ? `attached on ${v.longhorn.attachedTo}` : "detached"} · replicas on ${v.longhorn.replicas.map(r => r.node + (r.failed ? " (failed)" : "")).join(", ") || "none"}`
+  : v.share || v.driver || "–";
+const typeTag = v => el("span", { className: `tag ${v.type === "longhorn" ? "tower" : v.type === "smb" ? "argo" : ""}`, textContent: v.type === "longhorn" ? "Longhorn" : v.type === "smb" ? "SMB" : v.type || "?" });
+function podLinks(v, here) {
+  const td = el("td");
+  for (const p of v.pods) {
+    const b = el("button", { className: "linkish", textContent: p.pod, title: `Pod details · on ${p.node}` });
+    b.onclick = () => { closeNode(); openPod(v.ns, p.pod); };
+    td.append(b, el("span", { className: "meta", textContent: here ? " " : ` ${p.node || ""} ` }), el("br"));
+  }
+  if (!v.pods.length) td.textContent = "–";
+  return td;
+}
+const stProblem = (v, u) => (v.phase && v.phase !== "Bound") || (v.longhorn?.state === "attached" && v.longhorn.robustness !== "healthy") || v.longhorn?.replicas.some(r => r.failed) || (u && u.pct >= 85);
+function diskCard(title, sub, meters, foot) {
+  const box = el("div", { className: "meters" });
+  for (const [label, p, txt] of meters) {
+    const lv = level(p, 80, 90), fill = el("div", { className: "fill", style: `width:${Math.min(100, p || 0)}%` });
+    if (lv && lv !== "good") fill.style.background = `var(--${lv})`;
+    box.append(el("div", { className: "meter" }, el("label", { textContent: label }), el("div", { className: "track", role: "meter", ariaLabel: label, ariaValueNow: Math.round(p || 0), ariaValueMin: 0, ariaValueMax: 100 }, fill), el("span", { className: "val", textContent: txt })));
+  }
+  return el("div", { className: "panel st-card" }, el("h3", { textContent: title }), el("div", { className: "sub", textContent: sub }), box, el("div", { className: "meta", style: "margin-top:8px", textContent: foot }));
+}
+function smbShares(s) {
+  const shares = {};
+  for (const v of s.pvcs.filter(x => x.type === "smb")) {
+    const sh = (shares[v.share] ||= { share: v.share, pvcs: [], used: null, cap: null }), u = usageOf(s, v);
+    sh.pvcs.push(v); if (u) { sh.used = Math.max(sh.used ?? 0, u.used); sh.cap = Math.max(sh.cap ?? 0, u.cap); }
+  }
+  return Object.values(shares).sort((a, b) => a.share.localeCompare(b.share));
+}
+function lhDiskMeters(d) {
+  const usable = d.max - d.reserved;
+  return [["Used", 100 * (d.max - d.available) / d.max, `${fmtBytes(d.max - d.available)} of ${fmtBytes(d.max)}`],
+    ["Allocated", usable > 0 ? 100 * d.scheduled / usable : null, `${fmtBytes(d.scheduled)} of ${fmtBytes(usable)} usable`]];
+}
+async function loadStorageView() {
+  if (state.stAt && Date.now() - state.stAt < 60000) return;
+  state.stAt = Date.now();
+  await loadStorage(true);
+  renderStorage();
+}
+function renderStorage() {
+  const s = state.storage; if (!s) return;
+  const total = s.pvcs.length, lh = s.pvcs.filter(v => v.type === "longhorn").length, smb = s.pvcs.filter(v => v.type === "smb").length;
+  $("#st-count").textContent = `· ${total} volumes (${lh} Longhorn, ${smb} SMB)`;
+  $("#st-disks").replaceChildren(
+    ...s.disks.map(d => diskCard(`Longhorn · ${d.node}`, `${d.path}${d.schedulable ? "" : " · not schedulable"}`, lhDiskMeters(d),
+      `${d.replicas} replicas · ${fmtBytes(d.reserved)} kept free`)),
+    ...smbShares(s).map(sh => diskCard(`SMB · ${sh.share.replace(/^\/\//, "")}`, "TrueNAS share", [["Used", sh.cap ? 100 * sh.used / sh.cap : null, sh.cap ? `${fmtBytes(sh.used)} of ${fmtBytes(sh.cap)}` : "not mounted"]],
+      `${sh.pvcs.length} PVC${sh.pvcs.length > 1 ? "s" : ""}: ${sh.pvcs.map(v => `${v.ns}/${v.name}`).join(", ")}`)));
+  const q = $("#st-q").value.trim().toLowerCase(), type = $("#st-type").value;
+  const rows = s.pvcs.map(v => ({ v, u: usageOf(s, v) }))
+    .filter(({ v, u }) => (!type || v.type === type) && (!q || `${v.ns} ${v.name} ${v.share || ""} ${v.pods.map(p => `${p.pod} ${p.node}`).join(" ")} ${v.longhorn?.attachedTo || ""}`.toLowerCase().includes(q)) && (!state.stBad || stProblem(v, u)))
+    .sort((a, b) => (b.u?.pct ?? -1) - (a.u?.pct ?? -1));
+  table($("#st"), [["Namespace"], ["PVC"], ["Type"], ["Size", "num"], ["Used"], ["Health"], ["Where"], ["Used by"]],
+    rows.map(({ v, u }) => [v.ns, el("td", { className: "trunc", textContent: v.name, title: `${v.name} · ${v.volume || ""}` }), el("td", {}, typeTag(v)), v.capacity,
+      usageCell(v, u), healthCell(v), el("td", { className: "where", textContent: whereOf(v) }), podLinks(v)]), "No volumes match");
+}
+$("#st-q").oninput = renderStorage; $("#st-type").onchange = renderStorage;
+$("#st-bad").onclick = e => { state.stBad = !state.stBad; e.target.ariaPressed = String(state.stBad); renderStorage(); };
+
+// node drawer: Longhorn disk of this node, the volumes attached / replicated / mounted here; for the NAS, the SMB shares it serves
+async function renderNodeStorage(n) {
+  const host = $("#d-storage");
+  let s; try { s = await loadStorage(); } catch (e) { host.replaceChildren(el("div", { className: "err", textContent: e.message })); return; }
+  if (state.openNode !== n.name) return;
+  const parts = [];
+  if (n.kind === "nas") {
+    const mine = s.pvcs.filter(v => v.type === "smb" && v.share?.startsWith(`//${n.ip}/`));
+    parts.push(el("div", { className: "st-disks" }, ...smbShares({ ...s, pvcs: mine }).map(sh => diskCard(sh.share.replace(/^\/\/[^/]+\//, "Share "), sh.share,
+      [["Used", sh.cap ? 100 * sh.used / sh.cap : null, sh.cap ? `${fmtBytes(sh.used)} of ${fmtBytes(sh.cap)}` : "not mounted"]], `${sh.pvcs.length} PVC${sh.pvcs.length > 1 ? "s" : ""}`))));
+    const t = el("table"); table(t, [["Namespace"], ["PVC"], ["Share"], ["Mounted by (node)"]], mine.map(v => [v.ns, v.name, v.share, podLinks(v)]), "No SMB volume uses this NAS");
+    parts.push(el("div", { className: "tw", style: "margin-top:10px" }, t));
+  } else {
+    const disks = s.disks.filter(d => d.node === n.name);
+    if (disks.length) parts.push(el("div", { className: "meters" }, ...disks.flatMap(d => lhDiskMeters(d).map(([label, p, txt]) => {
+      const lv = level(p, 80, 90), fill = el("div", { className: "fill", style: `width:${Math.min(100, p || 0)}%` }); if (lv && lv !== "good") fill.style.background = `var(--${lv})`;
+      return el("div", { className: "meter" }, el("label", { textContent: `Longhorn ${label.toLowerCase()}` }), el("div", { className: "track" }, fill), el("span", { className: "val", textContent: txt }));
+    }))));
+    else parts.push(el("div", { className: "meta", textContent: "No Longhorn disk on this node." }));
+    const here = s.pvcs.map(v => {
+      const roles = [];
+      if (v.longhorn?.attachedTo === n.name) roles.push("attached");
+      const r = v.longhorn?.replicas.find(x => x.node === n.name); if (r) roles.push(r.failed ? "replica (failed)" : "replica");
+      if (v.type !== "longhorn" && v.pods.some(p => p.node === n.name)) roles.push("mounted");
+      return roles.length ? { v, roles } : null;
+    }).filter(Boolean).sort((a, b) => b.roles.includes("attached") - a.roles.includes("attached") || a.v.ns.localeCompare(b.v.ns));
+    const t = el("table");
+    table(t, [["Namespace"], ["PVC"], ["Type"], ["Here"], ["Used"], ["Health"], ["Pods on this node"]], here.map(({ v, roles }) => [v.ns, el("td", { className: "trunc", textContent: v.name }), el("td", {}, typeTag(v)),
+      roles.join(" + "), usageCell(v, usageOf(s, v)), healthCell(v), podLinks({ ...v, pods: v.pods.filter(p => p.node === n.name) }, true)]), "No volume attached, replicated or mounted here");
+    parts.push(el("div", { className: "meta", style: "margin:10px 0 4px", textContent: `${here.filter(x => x.roles.includes("attached")).length} attached here · ${here.filter(x => x.roles.some(r => r.startsWith("replica"))).length} replicas stored here · ${here.filter(x => x.roles.includes("mounted")).length} SMB/other mounts` }),
+      el("div", { className: "tw" }, t));
+  }
+  host.replaceChildren(...parts);
+}
+
+/* ---------- notifications (Web Push to the home-screen app) ---------- */
+const PUSH_LABELS = { critical: "Critical alerts", warning: "Warnings", temperature: "Temperatures (CPU, disks, GPU)", actions: "Tower actions (move, stop, restart, delete…)" };
+const pushSupported = () => window.isSecureContext && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const standalone = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+const b64u = s => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+async function pushIdOf(endpoint) { const h = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(endpoint))); return [...h].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 16); }
+async function currentSub() { const reg = pushSupported() ? await navigator.serviceWorker.getRegistration() : null; return reg ? reg.pushManager.getSubscription() : null; }
+const deviceLabel = () => `${isIOS ? (/iPad/.test(navigator.userAgent) ? "iPad" : "iPhone") : /Android/.test(navigator.userAgent) ? "Android" : /Mac/.test(navigator.platform) ? "Mac" : /Win/.test(navigator.platform) ? "Windows" : "Computer"}${standalone() ? " · home screen app" : " · browser"}`;
+const readPrefs = () => Object.fromEntries(Object.keys(PUSH_LABELS).map(k => [k, $(`#pp-${k}`).checked]));
+async function renderPush() {
+  const hint = $("#push-hint");
+  let info; try { info = state.pushInfo = await api("push"); } catch (e) { hint.textContent = e.message; return; }
+  const sub = await currentSub().catch(() => null), myId = sub ? await pushIdOf(sub.endpoint) : null, me = info.devices.find(d => d.id === myId);
+  state.pushMine = me ? { id: me.id, sub } : null;
+  const prefs = me?.prefs || { critical: true, warning: false, temperature: true, actions: true };
+  $("#push-prefs").replaceChildren(...Object.entries(PUSH_LABELS).map(([k, label]) => {
+    const cb = el("input", { type: "checkbox", id: `pp-${k}`, checked: !!prefs[k] });
+    cb.onchange = async () => { if (!state.pushMine) return; try { await api("push/subscribe", "POST", { subscription: state.pushMine.sub.toJSON(), prefs: readPrefs(), label: deviceLabel() }); toast("Saved ✓"); } catch (e) { toast(e.message, true); } };
+    return el("label", { className: "check" }, cb, label);
+  }));
+  const ok = pushSupported();
+  hint.textContent = me ? `This device gets notifications (${me.label}).`
+    : ok ? (isIOS && !standalone() ? "Open Tower from the home screen to enable notifications here." : "Pick what you want to receive, then enable.")
+    : location.protocol !== "https:" ? `Notifications need the HTTPS address: https://${location.host}`
+    : isIOS ? "On iPhone: open this page in Safari, tap Share › Add to Home Screen, open Tower from the home screen and enable notifications there. (The Tower Control app can't receive them: Apple only allows push for apps signed with a paid developer account.)"
+    : "This browser can't receive push notifications.";
+  $("#push-on").hidden = !ok || !!me || (isIOS && !standalone()); $("#push-test").hidden = $("#push-off").hidden = !me;
+  table($("#push-devices"), [["Your devices"], ["Since"], ["Receives"], ["", "num"]], info.devices.map(d => {
+    const rm = el("button", { className: "danger small", textContent: "Remove" });
+    rm.onclick = async () => { await api(`push/${d.id}`, "DELETE").catch(e => toast(e.message, true)); if (d.id === myId) await sub.unsubscribe().catch(() => {}); renderPush(); };
+    return [d.label + (d.id === myId ? " (this one)" : ""), new Date(d.created).toLocaleDateString(), Object.keys(PUSH_LABELS).filter(k => d.prefs?.[k]).join(", ") || "nothing", el("td", { className: "actions" }, rm)];
+  }), "No device yet");
+}
+$("#push-on").onclick = async () => {
+  const perm = Notification.requestPermission();   // first, inside the tap: iOS only asks from a user gesture
+  const b = $("#push-on"); b.disabled = true;
+  try {
+    if (await perm !== "granted") throw new Error("Notifications are not allowed for Tower (iOS: Settings › Notifications › Tower)");
+    const reg = await navigator.serviceWorker.register("sw.js"); await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription() || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64u(state.pushInfo.publicKey) });
+    await api("push/subscribe", "POST", { subscription: sub.toJSON(), prefs: readPrefs(), label: deviceLabel() });
+    toast("Notifications on ✓"); await renderPush();
+  } catch (e) { toast(e.message, true); } finally { b.disabled = false; }
+};
+$("#push-test").onclick = async () => { try { await api(`push/${state.pushMine.id}`, "POST"); toast("Test sent ✓"); } catch (e) { toast(`Test failed: ${e.message}`, true); } };
+$("#push-off").onclick = async () => { const m = state.pushMine; await api(`push/${m.id}`, "DELETE").catch(() => {}); await m.sub.unsubscribe().catch(() => {}); toast("Notifications off on this device"); renderPush(); };
+if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("sw.js").catch(() => {});
 
 function ask(title, detail, okLabel, danger) {
   return new Promise(resolve => {
@@ -1022,6 +1242,7 @@ async function openAccount() {
   $("#pw-form").hidden = me.user === "admin";
   $("#acct-admin").hidden = me.role !== "admin";
   $("#dlg-acct").showModal();
+  renderPush();
   if (me.role === "admin") await renderAdmin().catch(e => toast(e.message, true));
 }
 async function renderAdmin() {
@@ -1257,7 +1478,7 @@ async function renderNodeDetail(name) {
   }
   for (const p of [...host.children]) if (!defs.some(([id]) => id === p.dataset.dchart)) p.remove();
 
-  await Promise.all([kindView?.catch(e => $("#d-kind").replaceChildren(el("div", { className: "err-banner", textContent: e.message }))), loadNodeLogs(name)]);
+  await Promise.all([kindView?.catch(e => $("#d-kind").replaceChildren(el("div", { className: "err-banner", textContent: e.message }))), loadNodeLogs(name), n.kind !== "router" ? renderNodeStorage(n) : null]);
 }
 
 /* ---------- per-kind drawer views ---------- */

@@ -63,6 +63,10 @@ spec:
               valueFrom:
                 secretKeyRef: { name: tower-auth, key: ui-password }
             - { name: SA_DIR, value: /var/run/secrets/tower-sa }
+            # jeton Bearer attendu du webhook Alertmanager (notifications push)
+            - name: ALERT_HOOK_TOKEN
+              valueFrom:
+                secretKeyRef: { name: tower-auth, key: alert-hook-token }
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -150,6 +154,13 @@ rules:
   - apiGroups: [apps]
     resources: [replicasets]
     verbs: [get]
+  # vue Stockage : PV (partage SMB, pilote) et état Longhorn (santé, réplicas, disques)
+  - apiGroups: [""]
+    resources: [persistentvolumes]
+    verbs: [get, list]
+  - apiGroups: [longhorn.io]
+    resources: [volumes, replicas, nodes]
+    verbs: [get, list]
   - apiGroups: [networking.k8s.io]
     resources: [ingresses]
     verbs: [list]
