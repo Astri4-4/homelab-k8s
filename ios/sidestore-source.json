@@ -18,22 +18,24 @@
       "category": "utilities",
       "versions": [
         {
-          "version": "1.0.3",
-          "buildVersion": "3",
-          "date": "2026-12-04T15:33:01Z",
-          "localizedDescription": "Build 3",
-          "downloadURL": "https://github.com/Astri4-4/homelab-k8s/releases/download/tower-ios-v1.0.3/TowerControl.ipa",
-          "size": 1084561,
+          "version": "1.0.4",
+          "buildVersion": "4",
+          "date": "2026-12-05T10:25:25Z",
+          "localizedDescription": "Build 4",
+          "downloadURL": "https://github.com/Astri4-4/homelab-k8s/releases/download/tower-ios-v1.0.4/TowerControl.ipa",
+          "size": 1112357,
           "minOSVersion": "16.0"
         }
       ],
-      "version": "1.0.3",
-      "versionDate": "2026-12-04T15:33:01Z",
-      "versionDescription": "Build 3",
-      "downloadURL": "https://github.com/Astri4-4/homelab-k8s/releases/download/tower-ios-v1.0.3/TowerControl.ipa",
-      "size": 1084561,
+      "version": "1.0.4",
+      "versionDate": "2026-12-05T10:25:25Z",
+      "versionDescription": "Build 4",
+      "downloadURL": "https://github.com/Astri4-4/homelab-k8s/releases/download/tower-ios-v1.0.4/TowerControl.ipa",
+      "size": 1112357,
       "appPermissions": {
-        "entitlements": [],
+        "entitlements": [
+          "aps-environment"
+        ],
         "privacy": {
           "NSLocalNetworkUsageDescription": "Reach the homelab on the local network."
         }
