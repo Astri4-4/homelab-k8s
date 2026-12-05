@@ -991,7 +991,7 @@ async function openPod(ns, name) {
   const use = {};
   if (claims.length) await Promise.all(["used", "capacity"].map(k => prom(`max by (persistentvolumeclaim) (kubelet_volume_stats_${k}_bytes{namespace="${ns}",persistentvolumeclaim=~"${claims.join("|")}"})`)
     .then(r => { for (const x of r) (use[x.metric.persistentvolumeclaim] ||= {})[k] = +x.value[1]; }).catch(() => {})));
-  const volumes = tbl([["Volume"], ["Type"], ["Source"], ["Size"], ["Used"], ["Class · access"], ["Health"], ["Where"], ["Mounted at"]], p.volumes.map(v => {
+  const volumes = tbl([["Volume"], ["Type"], ["Source"], ["Size"], ["Used"], ["Class · access"], ["Health"], ["Where"], ["Mounted at"]], [...p.volumes].sort((a, b) => !!b.pvc - !!a.pvc).map(v => {
     const b = v.pvc, u = b && use[v.source]?.capacity ? { used: use[v.source].used, cap: use[v.source].capacity, pct: 100 * use[v.source].used / use[v.source].capacity } : null;
     const vv = b ? { ...b, ns, name: v.source, pods: [{ pod: name }] } : null;
     return [v.name, b ? el("td", {}, typeTag(vv)) : v.type, v.source || "–", b?.capacity, b ? usageCell(vv, u) : "–",

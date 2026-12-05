@@ -61,6 +61,20 @@ anything pushed to master gets deployed. Comments in manifests are in French.
   `argocd-cm` (live, not in git; patched 2026-12-04) has `resource.customizations.ignoreDifferences.apps_{Deployment,StatefulSet,DaemonSet}`
   for `.spec.replicas`, the `restartedAt` annotation and `.spec.template.spec.nodeSelector."kubernetes.io/hostname"` (not DaemonSet), so self-heal
   keeps Tower's stop/scale/restart/move. A sync from a git change re-applies replicas and the git node. If Argo CD is reinstalled, re-apply that patch.
+- Storage section (`GET /api/tower/storage`, refreshed every 60 s): every PVC with its PV, Longhorn volume (state, robustness, attached node,
+  replica nodes, unscheduled/failed replicas) or SMB share (`//192.168.10.33/<share>`), usage from `kubelet_volume_stats_*` (SMB = whole share),
+  the pods using it; Longhorn disk per node (used, allocated vs usable, replicas) and SMB share cards. Also in the node drawer (volumes attached /
+  replicated / mounted on that node; the TrueNAS drawer lists the shares it serves) and in the pod detail (Used, Health, Where).
+- Notifications (Web Push, since 2026-12-05): the iOS app can't get push (SideStore free signing has no APNs entitlement), so it is the
+  home-screen web app: Safari › https://tower.home.sachaguerin.fr › Share › Add to Home Screen, open it, Account › Notifications › Enable.
+  `manifest.webmanifest`, `sw.js`, icons are public in nginx. The sidecar keeps VAPID keys and subscriptions (per device: critical, warning,
+  temperature, actions) in `tower-users` and encrypts (RFC 8291) itself. Alertmanager's only receiver is a webhook to
+  `http://tower.logging.svc/hooks/alertmanager` (Bearer token: SealedSecrets `tower-auth/alert-hook-token` and `monitoring/tower-alert-hook`, same value);
+  info alerts and Watchdog go to "null". Tower actions (move, stop, start, scale, restart, delete, create) notify too. PrometheusRule
+  `apps/monitoring/temperature-rules.yaml`: `tower:temp_celsius` (label `host`), CPU/board > 85/95 °C, HDD > 55/60, NVMe > 75/82, GPU > 85/92,
+  label `category: temperature`. Test a push from Account › Send a test, or fire an alert:
+  `kubectl -n monitoring exec alertmanager-monitoring-kube-prometheus-alertmanager-0 -c alertmanager -- amtool alert add Test severity=warning --alertmanager.url=http://localhost:9093`.
+- The `tower` Argo app uses ServerSideApply (the page + icons ConfigMap is over the 256 KB last-applied annotation limit).
 - Pod detail (click a pod anywhere): node, IPs, controller, containers with ports and requests, Services with Ingress URLs, volumes with PVC
   (size, class, access, status), events. `GET /api/tower/pods/<ns>/<name>`. Move: `POST …/move {node}` pins the pod's Deployment/StatefulSet
   with nodeSelector `kubernetes.io/hostname` (all its replicas). Refused for DaemonSets, bare pods, hostPath volumes, required node affinity;
@@ -132,4 +146,5 @@ anything pushed to master gets deployed. Comments in manifests are in French.
 - ES on 3-replica Longhorn includes the OVH disk (synchronous replication over the WAN). Consider a 1-replica StorageClass for ES.
 - 2026-12-04 ~06:50: control plane on talosmaster flapped (apiserver refused connections, controller-manager/scheduler restarting),
   etcd "apply request took too long" 300–900 ms, `sda` (system disk, etcd) ~78 % busy. Not investigated yet.
-- Not done: SMART disk metrics, alert routing (Alertmanager has no receivers), Talos logs from the OVH node.
+- Not done: SMART disk metrics, Talos logs from the OVH node.
+- 2026-12-05: the talosmaster Longhorn disk holds 0 replicas (ES and Grafana volumes degraded, one Grafana replica unscheduled); not investigated.
