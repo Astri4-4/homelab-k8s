@@ -1057,13 +1057,13 @@ function healthCell(v) {
   const td = el("td"), l = v.longhorn;
   if (v.phase && v.phase !== "Bound") td.append(statusEl("critical", v.phase));
   else if (l) {
-    const live = l.replicas.filter(r => !r.failed).length;
+    const live = l.replicas.filter(r => r.node && !r.failed).length;
     if (l.state !== "attached") td.textContent = `detached · ${live}/${l.replicasWanted} replicas`;
     else td.append(statusEl(l.robustness === "healthy" ? "good" : l.robustness === "degraded" ? "warning" : "critical", `${l.robustness} · ${live}/${l.replicasWanted} replicas`));
   } else td.append(v.pods?.length ? statusEl("good", "mounted") : el("span", { className: "meta", textContent: "not in use" }));
   return td;
 }
-const whereOf = v => v.longhorn ? `${v.longhorn.attachedTo ? `attached on ${v.longhorn.attachedTo}` : "detached"} · replicas on ${v.longhorn.replicas.map(r => r.node + (r.failed ? " (failed)" : "")).join(", ") || "none"}`
+const whereOf = v => v.longhorn ? `${v.longhorn.attachedTo ? `attached on ${v.longhorn.attachedTo}` : "detached"} · replicas on ${v.longhorn.replicas.map(r => r.node ? r.node + (r.failed ? " (failed)" : "") : "(unscheduled)").join(", ") || "none"}`
   : v.share || v.driver || "–";
 const typeTag = v => el("span", { className: `tag ${v.type === "longhorn" ? "tower" : v.type === "smb" ? "argo" : ""}`, textContent: v.type === "longhorn" ? "Longhorn" : v.type === "smb" ? "SMB" : v.type || "?" });
 function podLinks(v, here) {
@@ -1076,7 +1076,7 @@ function podLinks(v, here) {
   if (!v.pods.length) td.textContent = "–";
   return td;
 }
-const stProblem = (v, u) => (v.phase && v.phase !== "Bound") || (v.longhorn?.state === "attached" && v.longhorn.robustness !== "healthy") || v.longhorn?.replicas.some(r => r.failed) || (u && u.pct >= 85);
+const stProblem = (v, u) => (v.phase && v.phase !== "Bound") || (v.longhorn?.state === "attached" && v.longhorn.robustness !== "healthy") || v.longhorn?.replicas.some(r => r.failed || !r.node) || (u && u.pct >= 85);
 function diskCard(title, sub, meters, foot) {
   const box = el("div", { className: "meters" });
   for (const [label, p, txt] of meters) {
