@@ -67,6 +67,9 @@ spec:
             - { name: APNS_KEY, valueFrom: { secretKeyRef: { name: tower-apns, key: APNS_KEY, optional: true } } }
             - { name: APNS_KEY_ID, valueFrom: { secretKeyRef: { name: tower-apns, key: APNS_KEY_ID, optional: true } } }
             - { name: APNS_TEAM_ID, valueFrom: { secretKeyRef: { name: tower-apns, key: APNS_TEAM_ID, optional: true } } }
+            # clé API OPNsense (secret tower-opnsense, créé à la main ; privilège WireGuard en lecture) : état des pairs VPN
+            - { name: OPNSENSE_KEY, valueFrom: { secretKeyRef: { name: tower-opnsense, key: OPNSENSE_KEY, optional: true } } }
+            - { name: OPNSENSE_SECRET, valueFrom: { secretKeyRef: { name: tower-opnsense, key: OPNSENSE_SECRET, optional: true } } }
             # jeton Bearer attendu du webhook Alertmanager (notifications push)
             - name: ALERT_HOOK_TOKEN
               valueFrom:

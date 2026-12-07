@@ -633,7 +633,9 @@ async function renderNodes() {
     gpuName: 'nvidia_smi_gpu_info', gpuUtil: '100 * nvidia_smi_utilization_gpu_ratio', gpuTemp: 'nvidia_smi_temperature_gpu',
     gpuMem: 'nvidia_smi_memory_used_bytes', gpuMemT: 'nvidia_smi_memory_total_bytes', gpuPow: 'nvidia_smi_power_draw_watts',
   };
+  const vpnP = state.nodes.some(n => n.kind === "router") ? api("vpn").catch(() => null) : null;
   const keys = Object.keys(Q), res = await Promise.all(keys.map(k => prom(Q[k]).catch(() => [])));
+  const vpn = await vpnP;
   const m = Object.fromEntries(keys.map((k, i) => [k, perNode(res[i])]));
   const gpuNames = Object.fromEntries(res[keys.indexOf("gpuName")].map(x => [x.metric.node, x.metric.name]));
   const host = $("#nodes"); host.replaceChildren();
@@ -662,7 +664,7 @@ async function renderNodes() {
     const t = m.temp[N], updown = (a, b) => `${fmtRate(a)} / ${fmtRate(b)}`;
     let facts;
     if (n.kind === "router") {
-      facts = [["WAN ↓ / ↑", updown(m.wanRx[N], m.wanTx[N])], ["VPN ↓ / ↑", updown(m.vpnRx[N], m.vpnTx[N])], ["Load 1m", m.load[N]?.toFixed(2) ?? "–"], ["Uptime", fmtDur(m.up[N])]];
+      facts = [["WAN ↓ / ↑", updown(m.wanRx[N], m.wanTx[N])], ["VPN ↓ / ↑", updown(m.vpnRx[N], m.vpnTx[N])], ...(vpn?.configured ? [["VPN peers", `${vpn.peers.filter(p => p.online).length} of ${vpn.peers.length} online`]] : []), ["Load 1m", m.load[N]?.toFixed(2) ?? "–"], ["Uptime", fmtDur(m.up[N])]];
     } else if (n.kind === "nas") {
       const total = m.poolUsed[N] != null && m.poolFree[N] != null ? m.poolUsed[N] + m.poolFree[N] : null, pp = total ? 100 * m.poolUsed[N] / total : null;
       meter("Data pool", pp, total ? `${fmtPct(pp)} of ${fmtBytes(total)}` : "–", 80, 90);
@@ -1520,7 +1522,7 @@ async function renderRouter(n, I) {
   const winS = WIN_S[state.win], NICS = `${I},device!~"lo.*|enc.*|pflog.*|pfsync.*"`;
   const range = q => promRange(q, winS).catch(() => []);
   const fwQ = { bool: { filter: [{ range: { "@timestamp": { gte: `now-${state.win}` } } }, { term: { "tower.node": n.name } }, { exists: { field: "fw.action" } }] } };
-  const [r, rxS, txS, fw] = await Promise.all([
+  const [r, rxS, txS, fw, vpn] = await Promise.all([
     promAll({
       rx: `sum by (device) (rate(node_network_receive_bytes_total{${NICS}}[2m]))`, tx: `sum by (device) (rate(node_network_transmit_bytes_total{${NICS}}[2m]))`,
       prx: `sum by (device) (rate(node_network_receive_packets_total{${NICS}}[2m]))`, ptx: `sum by (device) (rate(node_network_transmit_packets_total{${NICS}}[2m]))`,
@@ -1537,6 +1539,7 @@ async function renderRouter(n, I) {
         port: { terms: { field: "destination.port", size: 10 }, aggs: { proto: { terms: { field: "network.transport", size: 2 } } } },
         ifc: { terms: { field: "fw.interface", size: 8 } } } },
     } }).catch(e => ({ error: e.message })),
+    api("vpn").catch(e => ({ error: e.message })),
   ]);
   const by = res => Object.fromEntries(res.map(x => [x.metric.device, +x.value[1]]));
   const rx = by(r.rx), tx = by(r.tx), prx = by(r.prx), ptx = by(r.ptx), drop = by(r.drop), err = by(r.err), dRx = by(r.dRx), dTx = by(r.dTx);
@@ -1547,6 +1550,7 @@ async function renderRouter(n, I) {
   tiles(sum, [["WAN download", fmtRate(rx[W])], ["WAN upload", fmtRate(tx[W])], ["WAN last 24 h ↓ / ↑", `${fmtBytes(dRx[W])} / ${fmtBytes(dTx[W])}`],
     ["VPN (WireGuard) ↓ / ↑", `${fmtRate(rx[V])} / ${fmtRate(tx[V])}`], ...(fw.error ? [] : [["Firewall blocks · " + state.win, (acts.block ?? 0).toLocaleString(), acts.block ? "warning" : null], ["Firewall passes logged · " + state.win, (acts.pass ?? 0).toLocaleString()]]),
     ["Packets/s in · out", `${Math.round(Object.values(prx).reduce((a, b) => a + b, 0)).toLocaleString()} · ${Math.round(Object.values(ptx).reduce((a, b) => a + b, 0)).toLocaleString()}`]]);
+  renderVpn(kindPanel("router-vpn", "VPN · WireGuard"), vpn);
 
   const ifs = Object.keys(rx).filter(d => (dRx[d] || 0) + (dTx[d] || 0) > 0).sort((a, b) => (IFACE_ROLE[a] ? 0 : 1) - (IFACE_ROLE[b] ? 0 : 1) || (rx[b] + tx[b]) - (rx[a] + tx[a]));
   const itab = el("table"); kindPanel("router-if", "Interfaces").append(el("div", { className: "scroll" }, itab));
@@ -1573,6 +1577,19 @@ async function renderRouter(n, I) {
   fwPanel("fw-port", `Top blocked destination ports · ${state.win}`).append(el("div", { className: "scroll" }, t2));
   table(t2, [["Port"], ["Protocol"], ["Blocks", "num"]],
     blk.port.buckets.map(b => [String(b.key), b.proto.buckets.map(x => x.key).join(", "), b.doc_count.toLocaleString()]), "No blocked TCP/UDP traffic in this window");
+}
+
+function renderVpn(p, v) {
+  if (v.error) return p.append(el("div", { className: "err-banner", textContent: `Cannot read WireGuard status from OPNsense: ${v.error}` }));
+  if (!v.configured) return p.append(el("div", { className: "empty", textContent: "Peer status needs an OPNsense API key: create secret tower-opnsense (OPNSENSE_KEY, OPNSENSE_SECRET) in ns logging, then restart the tower pod." }));
+  const on = v.peers.filter(x => x.online), ago = t => t ? `${fmtDur((Date.now() - t) / 1000)} ago` : "never";
+  tiles(p, [["Peers online", `${on.length} of ${v.peers.length}`, on.length ? "good" : null],
+    ...v.interfaces.map(i => [`Tunnel ${i.name}${i.name !== i.if ? ` (${i.if})` : ""}`, `${i.up === false ? "down" : "up"} · port ${i.listenPort ?? "–"} · ${i.peers} peers`, i.up === false ? "critical" : null]),
+    ["Transferred since tunnel start ↓ / ↑", `${fmtBytes(v.peers.reduce((a, x) => a + x.rx, 0))} / ${fmtBytes(v.peers.reduce((a, x) => a + x.tx, 0))}`]]);
+  const t = el("table"); p.append(el("div", { className: "scroll" }, t));
+  table(t, [["Peer"], ["Status"], ["Last handshake", "num"], ["Endpoint"], ["Tunnel IPs"], ["Received", "num"], ["Sent", "num"]],
+    v.peers.map(x => [x.name || `${x.publicKey?.slice(0, 10)}…`, statusTd(x.online ? "good" : x.handshake ? "warning" : "critical", x.online ? "online" : x.handshake ? "idle" : "never connected"),
+      x.handshake ? ago(x.handshake) : "never", x.endpoint || "–", x.allowedIps.join(", ") || "–", fmtBytes(x.rx), fmtBytes(x.tx)]), "No WireGuard peer configured");
 }
 
 async function renderNas(n, I) {

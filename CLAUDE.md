@@ -107,6 +107,10 @@ anything pushed to master gets deployed. Comments in manifests are in French.
   Router: WAN/VPN rates, interfaces table (roles from `IFACE_ROLE` in index.html: igb0 WAN, igb1 LAN, wg0 WireGuard), per-interface charts,
   firewall pass/block from `filterlog` (parsed by a Filebeat script processor into `fw.action`, `fw.interface`, `source.ip`, `destination.port`).
   NAS: pool health (`node_zfs_zpool_state`), pool used/free (sum of dataset usage, snapshots excluded), largest datasets with I/O, ARC, NFS, drive temps (drivetemp).
+- VPN (since 2026-12-07): `GET /api/tower/vpn` (sidecar) reads OPNsense `/api/wireguard/service/show` (15 s cache) and returns tunnels and peers
+  (name, online = handshake ≤ 300 s like OPNsense, last handshake, endpoint, tunnel IPs, rx/tx; no private/preshared keys). Shown in the router drawer
+  ("VPN · WireGuard") and as "VPN peers" on the router card. Needs secret `tower-opnsense` (OPNSENSE_KEY, OPNSENSE_SECRET; created by hand, optional env,
+  restart the pod) from an OPNsense user whose only privilege is WireGuard status. The OPNsense cert is self-signed and not verified.
 - Tower memory counts the ZFS ARC (`node_zfs_arc_size`) as available, otherwise TrueNAS always shows ~90 %. OPNsense exposes no temperature.
 
 ## Tower Control iOS app, added 2026-12-04

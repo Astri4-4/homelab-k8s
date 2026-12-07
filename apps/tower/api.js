@@ -192,6 +192,49 @@ function storageView({ pvcs = [], pvs = [], pods = [], volumes = [], replicas = 
   };
 }
 
+/* ---------- VPN: WireGuard on OPNsense (GET /api/wireguard/service/show) ---------- */
+const OPN = { url: process.env.OPNSENSE_URL || "https://192.168.10.1", key: process.env.OPNSENSE_KEY || "", secret: process.env.OPNSENSE_SECRET || "" };
+const WG_ONLINE_S = 300;   // same threshold as the OPNsense WireGuard status page (online vs stale)
+// Only whitelisted fields leave the sidecar: wg show also carries private/preshared keys.
+function vpnView(rows = [], now = Date.now()) {
+  const num = v => Number.isFinite(+v) ? +v : 0;
+  const ifs = rows.filter(r => r.type === "interface"), peers = rows.filter(r => r.type === "peer");
+  return {
+    interfaces: ifs.map(r => ({ if: r.if, name: r.ifname || r.name || r.if, listenPort: num(r["listen-port"]) || null, publicKey: r["public-key"] || null,
+      up: r.status ? r.status === "up" : null, peers: peers.filter(p => p.if === r.if).length })),
+    peers: peers.map(r => {
+      const hs = num(r["latest-handshake"]), age = hs ? Math.max(0, Math.round(now / 1000 - hs)) : null;
+      return { if: r.if, name: r.name || null, publicKey: r["public-key"] || null, endpoint: r.endpoint && r.endpoint !== "(none)" ? r.endpoint : null,
+        allowedIps: String(r["allowed-ips"] || "").split(/[,\s]+/).filter(x => x && x !== "(none)"),
+        handshake: hs ? hs * 1000 : null, online: age !== null && age <= WG_ONLINE_S, rx: num(r["transfer-rx"]), tx: num(r["transfer-tx"]),
+        keepalive: num(r["persistent-keepalive"]) || null };
+    }).sort((a, b) => b.online - a.online || (b.handshake || 0) - (a.handshake || 0) || String(a.name).localeCompare(String(b.name))),
+  };
+}
+let vpnCache = null;
+function opnGet(path) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(path, OPN.url);
+    // shortcut: OPNsense GUI cert is self-signed on the LAN, so it is not verified; pin it (ca option) if the API ever leaves the LAN
+    const r = https.request(u, { method: "GET", rejectUnauthorized: false, timeout: 8000,
+      headers: { Authorization: "Basic " + Buffer.from(`${OPN.key}:${OPN.secret}`).toString("base64"), Accept: "application/json" } }, res => {
+      let data = ""; res.setEncoding("utf8"); res.on("data", c => { data += c; if (data.length > 4e6) r.destroy(new Error("OPNsense reply too large")); });
+      res.on("end", () => {
+        if (res.statusCode >= 300) return reject(Object.assign(new Error(`OPNsense answered ${res.statusCode}${res.statusCode === 401 || res.statusCode === 403 ? " (API key or its WireGuard privilege)" : ""}`), { status: 502 }));
+        try { resolve(JSON.parse(data)); } catch { reject(Object.assign(new Error("OPNsense sent invalid JSON"), { status: 502 })); }
+      });
+    });
+    r.on("timeout", () => r.destroy(new Error("OPNsense did not answer in 8 s"))); r.on("error", e => reject(Object.assign(e, { status: 502 }))); r.end();
+  });
+}
+async function vpnStatus() {
+  if (!OPN.key || !OPN.secret) return { configured: false, interfaces: [], peers: [] };
+  if (vpnCache && Date.now() - vpnCache.at < 15000) return vpnCache.v;
+  const j = await opnGet("/api/wireguard/service/show?rowCount=-1&current=1");
+  const v = { configured: true, at: Date.now(), ...vpnView(j.rows || [], Date.now()) };
+  vpnCache = { at: Date.now(), v }; return v;
+}
+
 /* ---------- Web Push: RFC 8291 (aes128gcm) + RFC 8292 (VAPID), no dependency ---------- */
 const PUSH_HOSTS = /^(?:[a-z0-9-]+\.)*(?:push\.apple\.com|push\.services\.mozilla\.com|fcm\.googleapis\.com|notify\.windows\.com)$/;
 const PUSH_SUBJECT = process.env.PUSH_SUBJECT || "https://tower.home.sachaguerin.fr";
@@ -569,6 +612,8 @@ async function route(req, res) {
       `${LH_API}/volumes`, `${LH_API}/replicas`, `${LH_API}/nodes`].map(u => k8s("GET", u).then(items)));
     return send(res, 200, storageView({ pvcs, pvs, pods, volumes, replicas, lhNodes }));
   }
+  // GET /api/tower/vpn: WireGuard tunnels and peers on OPNsense (handshake, endpoint, traffic); no keys beyond public ones
+  if (parts[0] === "vpn" && m === "GET") return send(res, 200, await vpnStatus());
   if (parts[0] === "namespaces" && m === "GET") {
     const r = k8sOk(await k8s("GET", "/api/v1/namespaces"));
     return send(res, 200, r.items.map(n => n.metadata.name).filter(n => !PROTECTED_NS.has(n)));
@@ -675,4 +720,4 @@ if (require.main === module) {
     if (!res.headersSent) send(res, e.status || 500, { error: e.message });
   })).listen(8081, "127.0.0.1", () => console.log(JSON.stringify({ "log.level": "info", message: "tower api listening on 127.0.0.1:8081" })));
 }
-module.exports = { apnsJwt, apnsPayload, apnsDead, storageView, backingOf, encryptPush, vapidAuth, newVapid, validSubscription, alertMessage, actionMessage, moveBlockers, describePod, isRWO, hashPassword, checkPassword, signSession, verifySession, parseCookies, validateSignup, buildWorkload, summarize, safeEqual };
+module.exports = { vpnView, apnsJwt, apnsPayload, apnsDead, storageView, backingOf, encryptPush, vapidAuth, newVapid, validSubscription, alertMessage, actionMessage, moveBlockers, describePod, isRWO, hashPassword, checkPassword, signSession, verifySession, parseCookies, validateSignup, buildWorkload, summarize, safeEqual };

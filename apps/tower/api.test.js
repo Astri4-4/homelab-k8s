@@ -134,4 +134,13 @@ assert.deepStrictEqual(JSON.parse(Buffer.from(pt[1], "base64url")), { iss: "TEAM
 assert.ok(crypto.verify("sha256", Buffer.from(`${pt[0]}.${pt[1]}`), { key: p8.publicKey, dsaEncoding: "ieee-p1363" }, Buffer.from(pt[2], "base64url")));
 assert.deepStrictEqual(A.apnsPayload(am).aps.alert, { title: am.title, body: am.body });
 assert.ok(A.apnsDead(410) && A.apnsDead(400, "BadDeviceToken") && !A.apnsDead(400, "PayloadTooLarge") && !A.apnsDead(500));
+// VPN: whitelisted fields only (no private/preshared keys), online = handshake <= 5 min
+const vNow = 2e12, vv = A.vpnView([
+  { if: "wg0", type: "interface", ifname: "HomeVPN", "listen-port": "51820", "public-key": "PUB0", "private-key": "SECRET", status: "up" },
+  { if: "wg0", type: "peer", name: "phone", "public-key": "P1", "preshared-key": "PSK", endpoint: "1.2.3.4:5555", "allowed-ips": "10.0.0.2/32", "latest-handshake": String(vNow / 1000 - 60), "transfer-rx": "100", "transfer-tx": "200", "persistent-keepalive": "off" },
+  { if: "wg0", type: "peer", name: "laptop", "public-key": "P2", endpoint: "(none)", "allowed-ips": "(none)", "latest-handshake": "0", "transfer-rx": "0", "transfer-tx": "0" },
+], vNow);
+assert.ok(!JSON.stringify(vv).includes("SECRET") && !JSON.stringify(vv).includes("PSK"), "no private keys");
+assert.deepStrictEqual(vv.interfaces[0], { if: "wg0", name: "HomeVPN", listenPort: 51820, publicKey: "PUB0", up: true, peers: 2 });
+assert.deepStrictEqual(vv.peers.map(p => [p.name, p.online, p.endpoint, p.allowedIps.length, p.handshake]), [["phone", true, "1.2.3.4:5555", 1, vNow - 60000], ["laptop", false, null, 0, null]]);
 console.log("api.test OK");
