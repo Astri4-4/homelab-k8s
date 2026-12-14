@@ -403,7 +403,7 @@
     </div>
     <label for="mc-pack">Modpack: page link or slug</label><input id="mc-pack" required placeholder="https://www.curseforge.com/minecraft/modpacks/all-the-mods-10" autocapitalize="none" spellcheck="false">
     <div class="row">
-      <div><label for="mc-ver" id="mc-ver-l">Version (file id, empty = latest)</label><input id="mc-ver" placeholder="latest" autocapitalize="none" spellcheck="false"></div>
+      <div><label for="mc-ver" id="mc-ver-l">Version (file id of the client pack, not the Server Pack, or e.g. 1.2.3; empty = latest)</label><input id="mc-ver" placeholder="latest" autocapitalize="none" spellcheck="false"></div>
       <div><label for="mc-java">Java</label><select id="mc-java"><option value="21">21 · MC 1.20.5+</option><option value="17">17 · MC 1.18 – 1.20.4</option><option value="25">25 · newest</option><option value="8">8 · MC ≤ 1.16 (Modrinth only)</option></select></div>
     </div>
     <div class="row">
@@ -1389,7 +1389,7 @@ function renderMinecraft() {
   }));
 }
 // new server
-const mcVerLabel = (src, id) => { $(id).textContent = src === "modrinth" ? "Version (number or id, * allowed, empty = latest)" : "Version (file id, empty = latest)"; };
+const mcVerLabel = (src, id) => { $(id).textContent = src === "modrinth" ? "Version (number or id, * allowed, empty = latest)" : "Version (file id of the client pack, not the Server Pack, or e.g. 1.2.3; empty = latest)"; };
 $("#mc-src").onchange = e => { mcVerLabel(e.target.value, "#mc-ver-l"); $("#mc-pack").placeholder = e.target.value === "modrinth" ? "https://modrinth.com/modpack/cobblemon-fabric" : "https://www.curseforge.com/minecraft/modpacks/all-the-mods-10"; };
 // pasting a link picks the source and suggests a name
 $("#mc-pack").oninput = e => {

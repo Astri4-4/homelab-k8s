@@ -380,7 +380,8 @@ function parsePack(source, input, version = "") {
     const m = s.match(/^https?:\/\/(?:www\.)?curseforge\.com\/minecraft\/modpacks\/([a-z0-9][a-z0-9-]{0,99})(?:\/files\/(\d+))?\/?(?:[?#].*)?$/);
     const slug = m ? m[1] : s, ver = v || (m && m[2]) || "";
     if (!/^[a-z0-9][a-z0-9-]{0,99}$/.test(slug)) return bad("CurseForge: paste the modpack page link or its slug (e.g. all-the-mods-10)");
-    if (ver && !/^\d{1,12}$/.test(ver)) return bad("CurseForge version: the file id (the number in …/files/<id>), or empty for the latest");
+    // un nombre = id de fichier (CF_FILE_ID) ; sinon un bout du nom de fichier (CF_FILENAME_MATCHER, ex. "0.1.4")
+    if (ver && !/^[A-Za-z0-9.+_-]{1,64}$/.test(ver)) return bad("CurseForge version: the file id (…/files/<id>) or part of the file name (e.g. 1.2.3), or empty for the latest");
     return { slug, version: ver };
   }
   if (source === "modrinth") {
@@ -411,7 +412,7 @@ function mcContainer(name, spec) {
     // modpacks: flying mods and long world-gen ticks must not kick players or kill the server
     ["ALLOW_FLIGHT", "TRUE"], ["MAX_TICK_TIME", "-1"], ["SNOOPER_ENABLED", "false"], ["STOP_DURATION", "90"],
     ["MOTD", spec.motd || `${name} · ${spec.slug}`]];
-  if (spec.source === "curseforge") { env.push(["TYPE", "AUTO_CURSEFORGE"], ["CF_SLUG", spec.slug]); if (spec.version) env.push(["CF_FILE_ID", spec.version]); }
+  if (spec.source === "curseforge") { env.push(["TYPE", "AUTO_CURSEFORGE"], ["CF_SLUG", spec.slug]); if (spec.version) env.push(/^\d+$/.test(spec.version) ? ["CF_FILE_ID", spec.version] : ["CF_FILENAME_MATCHER", spec.version]); }
   else { env.push(["TYPE", "MODRINTH"], ["MODRINTH_MODPACK", spec.slug]); if (spec.version) env.push(["MODRINTH_VERSION", spec.version]); }
   const ref = (cm, key) => ({ valueFrom: cm ? { configMapKeyRef: { name: `${name}-players`, key } } : { secretKeyRef: { name: "minecraft", key } } });
   const heapMi = spec.memory * 1024;

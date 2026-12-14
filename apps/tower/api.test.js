@@ -148,7 +148,10 @@ assert.deepStrictEqual(vv.peers.map(p => [p.name, p.online, p.endpoint, p.allowe
 assert.deepStrictEqual(A.parsePack("curseforge", "https://www.curseforge.com/minecraft/modpacks/all-the-mods-10/files/6543210"), { slug: "all-the-mods-10", version: "6543210" });
 assert.deepStrictEqual(A.parsePack("curseforge", "all-the-mods-10"), { slug: "all-the-mods-10", version: "" });
 assert.deepStrictEqual(A.parsePack("curseforge", "https://www.curseforge.com/minecraft/modpacks/atm10", "123"), { slug: "atm10", version: "123" });
-assert.ok(A.parsePack("curseforge", "atm10", "v1.2").error, "CF version must be a file id");
+assert.deepStrictEqual(A.parsePack("curseforge", "atm10", "0.1.4"), { slug: "atm10", version: "0.1.4" });
+assert.ok(A.parsePack("curseforge", "atm10", "v1 2; rm").error, "CF version: file id or filename part");
+{ const e = Object.fromEntries(A.buildMinecraft({ name: "ob", source: "curseforge", pack: "project-oneblock", version: "0.1.4", whitelist: "Steve" }, "t").statefulset.spec.template.spec.containers[0].env.map(x => [x.name, x.value]));
+  assert.strictEqual(e.CF_FILENAME_MATCHER, "0.1.4"); assert.strictEqual(e.CF_FILE_ID, undefined); }
 assert.ok(A.parsePack("curseforge", "ATM 10; rm").error);
 assert.deepStrictEqual(A.parsePack("modrinth", "https://modrinth.com/modpack/cobblemon-fabric/version/1.6.1"), { slug: "cobblemon-fabric", version: "1.6.1" });
 assert.deepStrictEqual(A.parsePack("modrinth", "fabulously-optimized", "6.*"), { slug: "fabulously-optimized", version: "6.*" });
