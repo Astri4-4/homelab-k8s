@@ -174,6 +174,14 @@ anything pushed to master gets deployed. Comments in manifests are in French.
   `/data/world.before-import` (previous one dropped), the shallowest folder with level.dat → `/data/world`, zip deleted; a bad zip
   becomes `.failed` and the server starts unchanged. Running server → Tower restarts it; asleep/stopped → at next start. Servers
   created before this get the init container added by the first world upload. Level name stays `world` (itzg `LEVEL` default).
+- **Backups / restore** (card › Backups, added 2026-12-15): Tower has no restic, so it runs one-off Jobs in ns `minecraft`
+  (`restic/restic:0.17.3`, uid 1000, NFS share + `RESTIC_PASSWORD` from secret `minecraft`; Role `tower-minecraft` has batch/jobs).
+  `GET …/<name>/backups` = Job `<name>-snapshots` (`restic --no-lock snapshots --json`, ~10–30 s, cached 2 min, `?fresh=1`).
+  `POST …/<name>/restore {snapshot}` runs in the sidecar, state in StatefulSet annotation `tower.sachaguerin.fr/restore`
+  (stage stopping → restoring → starting → done | failed, `was` = running/asleep/stopped), resumed if the sidecar restarts:
+  wake disabled + replicas 0, wait for the pod to go, Job `<name>-restore` mounts the PVC and restores **only /data/world**
+  (`restore --include /data/world`), current world → `/data/world.before-restore` (previous dropped), then back to `was`.
+  Other actions on that server are refused (409) during a restore. A failed restore leaves the server stopped with the error on its card.
 - Whitelist is always enforced (`ENFORCE_WHITELIST`, online mode). **The image resolves every name on PlayerDB and crash-loops on an unknown
   one**, so Tower checks names on playerdb.co first (and fixes their case). Players are applied live over RCON when the server is up
   (`whitelist add/remove`, `op/deop`) and synced from the ConfigMap at each start (`EXISTING_*_FILE=SYNCHRONIZE`).

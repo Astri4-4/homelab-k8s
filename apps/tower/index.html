@@ -160,6 +160,11 @@
   .mc-card .addr { display: flex; gap: 6px; align-items: center; margin: 4px 0; font: 12px var(--mono); }
   .mc-card .addr code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: var(--surface-2); padding: 3px 6px; border-radius: 4px; }
   .mc-card .addr small { width: 52px; color: var(--text-muted); font-family: inherit; }
+  .mc-bk { max-height: 50vh; overflow: auto; margin: 8px 0; }
+  .mc-bk table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .mc-bk td { padding: 6px 4px; border-bottom: 1px solid var(--border, #333); }
+  .mc-bk td.n { text-align: right; color: var(--text-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .mc-bk td:last-child { text-align: right; width: 1%; }
   .mc-card .who { font-size: 12px; color: var(--text-secondary); margin: 8px 0; min-height: 1.3em; }
   .mc-card .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
   .mc-console { height: min(52vh, 460px); overflow: auto; white-space: pre-wrap; word-break: break-word; padding: 8px; margin: 0; }
@@ -438,6 +443,16 @@
     <div class="meta">It <b>replaces the server's current world</b> at the next start (now if the server runs: it restarts). The current world is kept on the server disk as <code>world.before-import</code> (one copy), and in the NAS backups. Use a world from the same modpack and version.</div>
     <div class="err" id="mcw-err" role="alert"></div>
     <div class="btns"><button class="primary" id="mcw-go" value="ok" style="order:2">Upload &amp; import</button><button value="cancel" formnovalidate>Close</button></div>
+  </form>
+</dialog>
+
+<dialog id="dlg-mcb" aria-labelledby="dlg-mcb-t">
+  <form method="dialog">
+    <h2 id="dlg-mcb-t">Backups</h2>
+    <div class="meta">Taken every 30 minutes while someone plays, on the NAS (and offsite every night). Restoring puts that backup's <b>world</b> back: the server stops, the current world is kept on its disk as <code>world.before-restore</code>, then the server returns to how it was (running, asleep or stopped).</div>
+    <div class="mc-bk" id="mcb-list"></div>
+    <div class="err" id="mcb-err" role="alert"></div>
+    <div class="btns"><button id="mcb-reload" type="button" style="order:2">Reload</button><button value="cancel" formnovalidate>Close</button></div>
   </form>
 </dialog>
 
@@ -1414,12 +1429,14 @@ function renderMinecraft() {
     b("Players", "Whitelist and ops", () => openMcPlayers(s));
     b("Settings", "Version, memory, Java", () => openMcSettings(s));
     b("World", "Upload a world save", () => openMcWorld(s));
+    b("Backups", "List and restore backups", () => openMcBackups(s));
     b("Delete", "Delete this server", () => deleteMc(s), "danger");
     return el("div", { className: "panel mc-card" },
       el("h3", {}, el("span", { textContent: s.name }), mcStatus(s)),
       el("div", { className: "sub", textContent: `${pack} · ${s.memory} GB · Java ${s.java}${s.createdBy ? ` · by ${s.createdBy}` : ""}` }),
       ...addrs, el("div", { className: "who", textContent: who }),
       el("div", { className: "meta", textContent: `Whitelist: ${s.whitelist.join(", ") || "–"}${s.ops.length ? ` · Ops: ${s.ops.join(", ")}` : ""}` }),
+      ...(s.restore ? [el("div", { className: s.restore.stage === "failed" ? "err" : "meta", textContent: mcRestoreText(s.restore) })] : []),
       ...(s.worldImport ? [el("div", { className: s.worldImport === "failed" ? "err" : "meta", textContent: s.worldImport === "failed" ? "World import failed (bad zip): see the Console, then upload again" : "Uploaded world waiting: imported at the next start" })] : []),
       el("div", { className: "actions" }, ...btns));
   }));
@@ -1525,6 +1542,36 @@ $("#mce-file").onchange = async () => {
   const go = $("#mce-go"); go.disabled = true; $("#mce-err").textContent = ""; state.mceUp = null;
   try { state.mceUp = await uploadPack("mce", state.mcEdit.name, "update"); } catch (e) { $("#mce-err").textContent = e.message; } finally { go.disabled = false; }
 };
+// backups: listed by a restic job (10-30 s), restore runs in the background (progress on the card)
+const fmtWhen = t => new Date(t).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+function mcRestoreText(r) {
+  const from = r.snapshotTime ? fmtWhen(r.snapshotTime) : r.snapshot;
+  return { stopping: `Restoring the backup of ${from}: stopping the server…`, restoring: `Restoring the backup of ${from}: copying the world…`,
+    starting: `Restoring the backup of ${from}: almost done…`, done: `Backup of ${from} restored (previous world kept as world.before-restore)`,
+    failed: `Restore failed: ${r.error || "unknown error"}. The server is stopped; the previous world is in world.before-restore if it was moved.` }[r.stage] || "";
+}
+async function loadMcBackups(fresh) {
+  const s = state.mcEdit, box = $("#mcb-list"); $("#mcb-err").textContent = "";
+  box.replaceChildren(el("div", { className: "meta", textContent: "Reading the backups on the NAS… (10 to 30 seconds)" }));
+  try {
+    const r = await api(`minecraft/${s.name}/backups${fresh ? "?fresh=1" : ""}`);
+    if (r.restore && ["stopping", "restoring", "starting"].includes(r.restore.stage)) $("#mcb-err").textContent = mcRestoreText(r.restore);
+    if (!r.snapshots.length) { box.replaceChildren(el("div", { className: "meta", textContent: "No backup yet: the first one is taken 10 minutes after the server starts, while someone plays." })); return; }
+    box.replaceChildren(el("table", {}, el("tbody", {}, ...r.snapshots.map((x, i) => {
+      const btn = el("button", { textContent: "Restore", type: "button", ariaLabel: `Restore the backup of ${fmtWhen(x.time)}` });
+      btn.onclick = async () => {
+        if (!await ask(`Restore the backup of ${fmtWhen(x.time)}?`, `${s.name} stops (players are disconnected) and its world is replaced by this backup's. The current world is kept on the server disk as world.before-restore (replacing any previous one).`, "Restore", true)) return;
+        btn.disabled = true;
+        try { await api(`minecraft/${s.name}/restore`, "POST", { snapshot: x.id }); toast(`Restoring ${s.name}: follow it on its card`); $("#dlg-mcb").close(); setTimeout(loadMinecraft, 1000); }
+        catch (e) { $("#mcb-err").textContent = e.message; btn.disabled = false; }
+      };
+      return el("tr", {}, el("td", { textContent: `${fmtWhen(x.time)}${i === 0 ? " · latest" : ""}` }), el("td", { className: "n", textContent: `${fmtAge(x.time)} ago` }),
+        el("td", { className: "n", textContent: x.size != null ? fmtBytes(x.size) : "" }), el("td", {}, btn));
+    }))));
+  } catch (e) { box.replaceChildren(); $("#mcb-err").textContent = e.message; }
+}
+function openMcBackups(s) { state.mcEdit = s; $("#dlg-mcb-t").textContent = `Backups · ${s.name}`; $("#dlg-mcb").showModal(); loadMcBackups(false); }
+$("#mcb-reload").onclick = () => loadMcBackups(true);
 // world save upload
 function openMcWorld(s) {
   state.mcEdit = s; $("#dlg-mcw-t").textContent = `Upload a world · ${s.name}`; $("#mcw-err").textContent = ""; $("#mcw-info").textContent = ""; $("#mcw-file").value = "";

@@ -326,7 +326,7 @@ function alertMessage(p) {
   return { category, title: `${resolved ? "✅ Resolved:" : sev === "critical" ? "🔴" : category === "temperature" ? "🌡️" : "🟠"} ${name}`,
     body: lines.join("\n").slice(0, 900), tag: `alert-${crypto.createHash("sha256").update(p.groupKey || name).digest("hex").slice(0, 12)}`, url: "/" };
 }
-const ACTION_TITLES = { move: "🔀 Moved", stop: "⏹ Stopped", start: "▶️ Started", scale: "↕️ Scaled", restart: "🔄 Restarted", delete: "🗑 Deleted", create: "✨ Created", "delete-pod": "🔄 Pod restarted" };
+const ACTION_TITLES = { move: "🔀 Moved", stop: "⏹ Stopped", start: "▶️ Started", scale: "↕️ Scaled", restart: "🔄 Restarted", delete: "🗑 Deleted", create: "✨ Created", "delete-pod": "🔄 Pod restarted", restored: "⏪ Restored", "restore-failed": "⚠️ Restore failed" };
 function actionMessage(user, action, target, extra = {}) {
   const detail = action === "move" ? ` from ${extra.from} to ${extra.to}` : action === "scale" || action === "start" ? ` to ${extra.to}` : "";
   return { category: "actions", title: `${ACTION_TITLES[action]} ${target.split(" ").pop()}`, body: `${target}${detail}, by ${user}`, tag: `action-${target}`, url: "/" };
@@ -536,6 +536,117 @@ echo "world import: done (previous world kept as /data/world.before-import)"`;
   return { name: "world-import", image: `itzg/minecraft-server:java${java}`, command: ["bash", "-c", script],
     volumeMounts: [{ name: "data", mountPath: "/data" }, { name: "backups", mountPath: "/imports", subPath: "_worlds" }] };
 }
+// ---- Backups: the restic repo of each server on the NAS (/backups/<name>, written by the mc-backup sidecar).
+// Tower has no restic: it runs one-off Jobs (restic image) to list snapshots and to restore one.
+const MC_RESTORE = "tower.sachaguerin.fr/restore";   // JSON { stage: stopping|restoring|starting|done|failed, snapshot, time, was, error }
+const RESTIC_IMAGE = "restic/restic:0.17.3";
+const jobsPath = `/apis/batch/v1/namespaces/${MC_NS}/jobs`;
+function resticJob(name, kind, script, withData) {
+  return {
+    apiVersion: "batch/v1", kind: "Job",
+    metadata: { name: `${name}-${kind}`, namespace: MC_NS, labels: { [MANAGED]: "tower", [MC_KIND]: `restic-${kind}`, server: name } },
+    spec: {
+      backoffLimit: 0, ttlSecondsAfterFinished: 3600, activeDeadlineSeconds: kind === "restore" ? 3 * 3600 : 300,
+      template: {
+        metadata: { labels: { [MC_KIND]: `restic-${kind}`, server: name } },
+        spec: {
+          restartPolicy: "Never", nodeSelector: { [HOST]: MC_NODE }, enableServiceLinks: false,
+          securityContext: { runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, fsGroupChangePolicy: "OnRootMismatch" },
+          containers: [{
+            name: "restic", image: RESTIC_IMAGE, command: ["/bin/sh", "-c", script],
+            env: [{ name: "RESTIC_REPOSITORY", value: `/backups/${name}` }, { name: "RESTIC_CACHE_DIR", value: "/tmp/restic-cache" },
+              { name: "RESTIC_PASSWORD", valueFrom: { secretKeyRef: { name: "minecraft", key: "restic-password" } } }],
+            volumeMounts: [{ name: "backups", mountPath: "/backups", readOnly: !withData }, ...(withData ? [{ name: "data", mountPath: "/data" }] : [])],
+          }],
+          volumes: [{ name: "backups", nfs: { ...MC_BACKUP_NFS } },
+            ...(withData ? [{ name: "data", persistentVolumeClaim: { claimName: `${name}-data` } }] : [])],
+        },
+      },
+    },
+  };
+}
+// restore = the backup's world replaces /data/world; the current one is kept as /data/world.before-restore (previous one dropped)
+const restoreScript = snap => `set -eu
+rm -rf /data/.restore
+restic --no-lock restore ${snap} --target /data/.restore --include /data/world
+if [ ! -d /data/.restore/data/world ]; then echo "restore: this backup has no world folder"; rm -rf /data/.restore; exit 1; fi
+rm -rf /data/world.before-restore
+if [ -d /data/world ]; then mv /data/world /data/world.before-restore; fi
+mv /data/.restore/data/world /data/world
+rm -f /data/world/session.lock
+rm -rf /data/.restore
+echo "restore: done (previous world kept as /data/world.before-restore)"`;
+async function jobResult(jobName, timeoutMs) {
+  for (const end = Date.now() + timeoutMs; Date.now() < end; await sleep(2000)) {
+    const j = await k8s("GET", `${jobsPath}/${jobName}`);
+    if (j.status === 404) return { done: false, missing: true };
+    const st = k8sOk(j).status || {};
+    if (st.succeeded || st.failed) {
+      const pods = k8sOk(await k8s("GET", `/api/v1/namespaces/${MC_NS}/pods?labelSelector=${encodeURIComponent(`job-name=${jobName}`)}`)).items;
+      const log = pods.length ? (await k8s("GET", `/api/v1/namespaces/${MC_NS}/pods/${pods[0].metadata.name}/log?container=restic&tailLines=200`)).text || "" : "";
+      return { done: true, ok: !!st.succeeded, log };
+    }
+  }
+  return { done: false };
+}
+const delJob = jobName => k8s("DELETE", `${jobsPath}/${jobName}?propagationPolicy=Background`);
+// snapshot list, newest first (cached 2 min per server; a backup every 30 min at most)
+const snapCache = new Map();
+async function listSnapshots(name, fresh) {
+  const c = snapCache.get(name); if (!fresh && c && Date.now() - c.at < 120000) return c.list;
+  const jobName = `${name}-snapshots`;
+  await delJob(jobName); for (let i = 0; i < 15 && (await k8s("GET", `${jobsPath}/${jobName}`)).status !== 404; i++) await sleep(1000);
+  const script = `if [ ! -f /backups/${name}/config ]; then echo '[]'; exit 0; fi; restic --no-lock snapshots --json`;
+  k8sOk(await k8s("POST", jobsPath, resticJob(name, "snapshots", script, false)));
+  const r = await jobResult(jobName, 120000); await delJob(jobName);
+  if (!r.done || !r.ok) throw Object.assign(new Error(`Could not read the backups${r.log ? `: ${r.log.trim().split("\n").pop()}` : ""}`), { status: 502 });
+  const line = r.log.split("\n").find(l => l.trim().startsWith("[")) || "[]";
+  const list = JSON.parse(line).map(s => ({ id: s.short_id || s.id.slice(0, 8), time: s.time, size: s.summary?.total_bytes_processed ?? null, files: s.summary?.total_files_processed ?? null, tags: s.tags || [] }))
+    .sort((a, b) => b.time.localeCompare(a.time));
+  snapCache.set(name, { at: Date.now(), list });
+  return list;
+}
+// the restore runs in the background, stage by stage (state in the StatefulSet annotation, resumed if the sidecar restarts)
+const restoring = new Set();
+async function runRestore(name) {
+  if (restoring.has(name)) return; restoring.add(name);
+  const stsPath = `/apis/apps/v1/namespaces/${MC_NS}/statefulsets/${name}`, svcPath = `/api/v1/namespaces/${MC_NS}/services/${name}`;
+  const merge = (p, body) => k8s("PATCH", p, body, "application/merge-patch+json").then(k8sOk);
+  const read = async () => { const sts = k8sOk(await k8s("GET", stsPath)); return { sts, st: JSON.parse(sts.metadata.annotations?.[MC_RESTORE] || "{}") }; };
+  const set = st => merge(stsPath, { metadata: { annotations: { [MC_RESTORE]: JSON.stringify(st) } } });
+  let st = {};
+  try {
+    ({ st } = await read());
+    if (st.stage === "stopping") {
+      await merge(svcPath, { metadata: { annotations: { "mc-router.itzg.me/autoScaleUp": "false" } } }); await merge(stsPath, { spec: { replicas: 0 } });
+      for (let i = 0; i < 90; i++) { if ((await k8s("GET", `/api/v1/namespaces/${MC_NS}/pods/${name}-0`)).status === 404) break; await sleep(2000); }
+      if ((await k8s("GET", `/api/v1/namespaces/${MC_NS}/pods/${name}-0`)).status !== 404) throw new Error("The server did not stop");
+      st = { ...st, stage: "restoring" }; await set(st);
+    }
+    if (st.stage === "restoring") {
+      const jobName = `${name}-restore`;
+      if ((await k8s("GET", `${jobsPath}/${jobName}`)).status === 404) k8sOk(await k8s("POST", jobsPath, resticJob(name, "restore", restoreScript(st.snapshot), true)));
+      const r = await jobResult(jobName, 3 * 3600 * 1000);
+      if (!r.done) throw new Error("The restore job did not finish");
+      if (!r.ok) throw new Error(`Restore failed: ${(r.log || "").trim().split("\n").pop() || "see the job logs"}`);
+      await delJob(jobName);
+      st = { ...st, stage: "starting" }; await set(st);
+    }
+    if (st.stage === "starting") {
+      // back to how it was: running -> start ; asleep -> wake on join again ; stopped -> stays stopped
+      if (st.was !== "stopped") await merge(svcPath, { metadata: { annotations: { "mc-router.itzg.me/autoScaleUp": null } } });
+      if (st.was === "running") await merge(stsPath, { spec: { replicas: 1 } });
+      st = { ...st, stage: "done", finished: new Date().toISOString() }; await set(st);
+      snapCache.delete(name);
+      audit({ user: st.by || "tower" }, "restored", `Minecraft ${name}`, { snapshot: st.snapshot });
+    }
+  } catch (e) {
+    console.error(JSON.stringify({ "log.level": "error", message: `minecraft restore ${name}: ${e.message}` }));
+    // the server stays stopped (wake disabled): its world may be half restored, the previous one is in world.before-restore
+    await set({ ...st, stage: "failed", error: e.message.slice(0, 300) }).catch(() => {});
+    audit({ user: st.by || "tower" }, "restore-failed", `Minecraft ${name}`, { snapshot: st.snapshot, error: e.message.slice(0, 200) });
+  } finally { restoring.delete(name); }
+}
 function parseServerPackSpec(f) {
   const loader = String(f.loader || "").toLowerCase(), mc = String(f.mc || "").trim(), loaderVersion = String(f.loaderVersion || "").trim();
   if (!MC_LOADERS[loader]) return bad("Loader: NeoForge, Forge, Fabric or Quilt");
@@ -698,6 +809,7 @@ function mcView(sts, svc, pod, cm) {
   return {
     name: sts.metadata.name, state, ...spec, hosts: (svc?.metadata?.annotations?.["mc-router.itzg.me/externalServerName"] || "").split(",").filter(Boolean),
     whitelist: list(cm?.data?.whitelist), ops: list(cm?.data?.ops), restarts, reason: waiting || null,
+    restore: (() => { try { const r = JSON.parse(sts.metadata.annotations?.[MC_RESTORE] || "null"); return r && (r.stage !== "done" || Date.now() - Date.parse(r.finished) < 3600e3) ? r : null; } catch { return null; } })(),
     started: cs?.state?.running?.startedAt || null, createdBy: sts.metadata.annotations?.["tower.sachaguerin.fr/created-by"] || null, created: sts.metadata.creationTimestamp,
   };
 }
@@ -1115,6 +1227,24 @@ async function route(req, res) {
       let spec = {}; try { spec = JSON.parse(sts.metadata.annotations?.[MC_SPEC] || "{}"); } catch {}
       const patchSts = body => k8s("PATCH", stsPath(name), body, "application/merge-patch+json").then(k8sOk);
       const patchSvc = body => k8s("PATCH", `${base}/services/${name}`, body, "application/merge-patch+json").then(k8sOk);
+      const rs = (() => { try { return JSON.parse(sts.metadata.annotations?.[MC_RESTORE] || "{}"); } catch { return {}; } })();
+      const busy = ["stopping", "restoring", "starting"].includes(rs.stage);
+      if (busy && m !== "GET") return send(res, 409, { error: "A backup is being restored on this server: wait for it to finish" });
+      if (m === "GET" && action === "backups") {
+        return send(res, 200, { snapshots: await listSnapshots(name, url.searchParams.get("fresh") === "1"), restore: rs.stage ? rs : null });
+      }
+      if (m === "POST" && action === "restore") {
+        const snap = String((await readBody(req)).snapshot || "");
+        if (!/^[0-9a-f]{8,64}$/.test(snap)) return send(res, 400, { error: "Pick a backup" });
+        if (!(await listSnapshots(name)).some(x => x.id === snap || snap.startsWith(x.id))) return send(res, 404, { error: "This backup no longer exists: reload the list" });
+        const svc = k8sOk(await k8s("GET", `${base}/services/${name}`));
+        const was = (sts.spec.replicas ?? 1) > 0 ? "running" : svc.metadata.annotations?.["mc-router.itzg.me/autoScaleUp"] === "false" ? "stopped" : "asleep";
+        const snapInfo = (snapCache.get(name)?.list || []).find(x => x.id === snap);
+        await patchSts({ metadata: { annotations: { [MC_RESTORE]: JSON.stringify({ stage: "stopping", snapshot: snap, snapshotTime: snapInfo?.time || null, time: new Date().toISOString(), was, by: who.user }) } } });
+        audit(who, "mc-restore", target, { snapshot: snap, was });
+        runRestore(name);
+        return send(res, 202, { stage: "stopping", was });
+      }
       if (m === "POST" && action === "start") {
         await patchSvc({ metadata: { annotations: { "mc-router.itzg.me/autoScaleUp": null } } }); await patchSts({ spec: { replicas: 1 } });
         audit(who, "start", target, { to: 1 }); return send(res, 200, {});
@@ -1252,6 +1382,10 @@ async function mcFirstBootWatch() {
 }
 
 if (require.main === module) {
+  // restores cut by a sidecar restart carry on
+  setTimeout(() => k8s("GET", `/apis/apps/v1/namespaces/${MC_NS}/statefulsets?labelSelector=${encodeURIComponent(`${MC_KIND}=minecraft`)}`).then(r => {
+    for (const s of r.status < 300 ? r.json.items : []) { try { if (["stopping", "restoring", "starting"].includes(JSON.parse(s.metadata.annotations?.[MC_RESTORE] || "{}").stage)) runRestore(s.metadata.name); } catch {} }
+  }).catch(() => {}), 5000);
   // uploads cut by a restart leave .part files behind: nothing can still be writing them now
   for (const dir of [MC_PACK_DIR, MC_WORLD_DIR]) {
     fs.mkdir(dir, { recursive: true }, () => fs.readdir(dir, (err, l) => { for (const f of err ? [] : l) if (f.endsWith(".part")) fs.rm(`${dir}/${f}`, { force: true }, () => {}); }));
@@ -1262,4 +1396,4 @@ if (require.main === module) {
     if (!res.headersSent) send(res, e.status || 500, { error: e.message });
   })).listen(8081, "127.0.0.1", () => console.log(JSON.stringify({ "log.level": "info", message: "tower api listening on 127.0.0.1:8081" })));
 }
-module.exports = { parsePack, inspectWorld, worldImportInit, detectServerPack, inspectServerPack, parseServerPackSpec, javaFor, parsePlayers, buildMinecraft, mcContainer, rconPacket, rconParse, parseList, mcView, vpnView, apnsJwt, apnsPayload, apnsDead, storageView, backingOf, encryptPush, vapidAuth, newVapid, validSubscription, alertMessage, actionMessage, moveBlockers, describePod, isRWO, hashPassword, checkPassword, signSession, verifySession, parseCookies, validateSignup, buildWorkload, summarize, safeEqual };
+module.exports = { parsePack, resticJob, restoreScript, inspectWorld, worldImportInit, detectServerPack, inspectServerPack, parseServerPackSpec, javaFor, parsePlayers, buildMinecraft, mcContainer, rconPacket, rconParse, parseList, mcView, vpnView, apnsJwt, apnsPayload, apnsDead, storageView, backingOf, encryptPush, vapidAuth, newVapid, validSubscription, alertMessage, actionMessage, moveBlockers, describePod, isRWO, hashPassword, checkPassword, signSession, verifySession, parseCookies, validateSignup, buildWorkload, summarize, safeEqual };

@@ -96,6 +96,10 @@ rules:
   - apiGroups: [""]
     resources: [pods, pods/log]
     verbs: [get, list]
+  # liste / restauration des sauvegardes restic : Jobs ponctuels (image restic)
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, create, delete]
   - apiGroups: [""]
     resources: [secrets]
     resourceNames: [minecraft]

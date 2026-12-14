@@ -259,6 +259,20 @@ assert.strictEqual(A.mcView(sts(1, 0), {}, null, { data: { whitelist: "Steve,Ale
     assert.strictEqual(execFileSync("bash", ["-c", script]).toString(), "", "no zip: nothing to do");
     fs.copyFileSync(path.join(dir, "w3.zip"), path.join(imp, "ob.zip"));
     assert.match(execFileSync("bash", ["-c", script]).toString(), /no level\.dat/); assert.ok(fs.existsSync(path.join(imp, "ob.zip.failed")) && fs.existsSync(path.join(data, "world", "level.dat")));
+    // backups: restic jobs + the restore script, run for real with a fake restic
+    const lj = A.resticJob("ob", "snapshots", "true", false), rj = A.resticJob("ob", "restore", A.restoreScript("abcd1234"), true);
+    assert.strictEqual(lj.metadata.name, "ob-snapshots"); assert.ok(!lj.spec.template.spec.volumes.some(v => v.persistentVolumeClaim));
+    assert.ok(lj.spec.template.spec.containers[0].volumeMounts[0].readOnly && lj.spec.template.spec.volumes[0].nfs.server);
+    assert.strictEqual(rj.spec.template.spec.volumes[1].persistentVolumeClaim.claimName, "ob-data");
+    { const d2 = path.join(dir, "rs"), data = path.join(d2, "data"), bin = path.join(d2, "bin");
+      fs.mkdirSync(path.join(data, "world"), { recursive: true }); fs.writeFileSync(path.join(data, "world", "cur.txt"), "now"); fs.mkdirSync(bin);
+      // fake restic: "restore <id> --target T --include /data/world" -> T/data/world/old.txt
+      fs.writeFileSync(path.join(bin, "restic"), `#!/bin/sh\nwhile [ "$1" != "--target" ]; do shift; done\nmkdir -p "$2${data}/world" && echo old > "$2${data}/world/old.txt"\n`, { mode: 0o755 });
+      const sc = A.restoreScript("abcd1234").replaceAll("/data", data);
+      const o = execFileSync("sh", ["-c", sc], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } }).toString();
+      assert.match(o, /restore: done/);
+      assert.ok(fs.existsSync(path.join(data, "world", "old.txt")) && fs.existsSync(path.join(data, "world.before-restore", "cur.txt")) && !fs.existsSync(path.join(data, ".restore")));
+    }
     fs.rmSync(dir, { recursive: true, force: true });
     console.log("serverpack tests OK");
   })().catch(e => { console.error(e); process.exit(1); });
