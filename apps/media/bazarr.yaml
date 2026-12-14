@@ -38,7 +38,7 @@ spec:
         app: bazarr
     spec:
       nodeSelector:
-        kubernetes.io/hostname: talosnode1
+        kubernetes.io/hostname: talosmaster   # talosnode1 débranché (2026-12-11)
       containers:
         - name: bazarr
           image: lscr.io/linuxserver/bazarr:latest

@@ -19,7 +19,7 @@ spec:
       template:
         spec:
           nodeSelector:
-            kubernetes.io/hostname: talosnode1
+            kubernetes.io/hostname: talosmaster   # talosnode1 débranché (2026-12-11)
           restartPolicy: Never
           containers:
             - name: restic

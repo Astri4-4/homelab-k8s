@@ -205,6 +205,10 @@ spec:
         spec:
           nodeSelector:
             kubernetes.io/hostname: talos-wvd-ehu
+          # cron.php doit tourner avec le propriétaire de config.php (www-data, uid 33).
+          securityContext:
+            runAsUser: 33
+            runAsGroup: 33
           containers:
             - name: nextcloud-cron
               image: nextcloud:30-apache

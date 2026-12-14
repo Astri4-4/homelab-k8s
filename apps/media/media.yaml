@@ -114,7 +114,7 @@ spec:
       labels: { app: qbittorrent }
     spec:
       nodeSelector:
-        kubernetes.io/hostname: talosnode1
+        kubernetes.io/hostname: talosmaster   # talosnode1 débranché (2026-12-11)
       # DNS du pod = DNS chiffré de Gluetun (pas de fuite DNS vers OPNsense/FAI)
       dnsPolicy: None
       dnsConfig:
@@ -216,7 +216,7 @@ spec:
   template:
     metadata: { labels: { app: radarr } }
     spec:
-      nodeSelector: { kubernetes.io/hostname: talosnode1 }
+      nodeSelector: { kubernetes.io/hostname: talosmaster }   # talosnode1 débranché (2026-12-11)
       containers:
         - name: radarr
           image: lscr.io/linuxserver/radarr:latest
@@ -256,7 +256,7 @@ spec:
   template:
     metadata: { labels: { app: sonarr } }
     spec:
-      nodeSelector: { kubernetes.io/hostname: talosnode1 }
+      nodeSelector: { kubernetes.io/hostname: talosmaster }   # talosnode1 débranché (2026-12-11)
       containers:
         - name: sonarr
           image: lscr.io/linuxserver/sonarr:latest
@@ -296,7 +296,7 @@ spec:
   template:
     metadata: { labels: { app: prowlarr } }
     spec:
-      nodeSelector: { kubernetes.io/hostname: talosnode1 }
+      nodeSelector: { kubernetes.io/hostname: talosmaster }   # talosnode1 débranché (2026-12-11)
       containers:
         - name: prowlarr
           image: lscr.io/linuxserver/prowlarr:latest

@@ -28,7 +28,7 @@ spec:
         app: lidarr
     spec:
       nodeSelector:
-        kubernetes.io/hostname: talosnode1
+        kubernetes.io/hostname: talosmaster   # talosnode1 débranché (2026-12-11)
       containers:
         - name: lidarr
           image: ghcr.io/hotio/lidarr:pr-plugins
