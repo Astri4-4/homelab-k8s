@@ -13,6 +13,9 @@ server {
         internal;
         proxy_pass http://127.0.0.1:8081/auth/check;
         proxy_pass_request_body off;
+        # la sous-requête vérifie aussi la taille du corps de la requête d'origine (1 Mo par défaut) : sans ça, un envoi
+        # de pack Minecraft (centaines de Mo) échoue en 413 -> 500. Le corps n'est jamais lu ici ; chaque location garde sa limite.
+        client_max_body_size 4g;
         proxy_set_header Content-Length "";
         proxy_set_header X-Real-IP $http_x_real_ip;
     }
