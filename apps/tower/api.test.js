@@ -143,4 +143,54 @@ const vNow = 2e12, vv = A.vpnView([
 assert.ok(!JSON.stringify(vv).includes("SECRET") && !JSON.stringify(vv).includes("PSK"), "no private keys");
 assert.deepStrictEqual(vv.interfaces[0], { if: "wg0", name: "HomeVPN", listenPort: 51820, publicKey: "PUB0", up: true, peers: 2 });
 assert.deepStrictEqual(vv.peers.map(p => [p.name, p.online, p.endpoint, p.allowedIps.length, p.handshake]), [["phone", true, "1.2.3.4:5555", 1, vNow - 60000], ["laptop", false, null, 0, null]]);
+
+// ---------- Minecraft ----------
+assert.deepStrictEqual(A.parsePack("curseforge", "https://www.curseforge.com/minecraft/modpacks/all-the-mods-10/files/6543210"), { slug: "all-the-mods-10", version: "6543210" });
+assert.deepStrictEqual(A.parsePack("curseforge", "all-the-mods-10"), { slug: "all-the-mods-10", version: "" });
+assert.deepStrictEqual(A.parsePack("curseforge", "https://www.curseforge.com/minecraft/modpacks/atm10", "123"), { slug: "atm10", version: "123" });
+assert.ok(A.parsePack("curseforge", "atm10", "v1.2").error, "CF version must be a file id");
+assert.ok(A.parsePack("curseforge", "ATM 10; rm").error);
+assert.deepStrictEqual(A.parsePack("modrinth", "https://modrinth.com/modpack/cobblemon-fabric/version/1.6.1"), { slug: "cobblemon-fabric", version: "1.6.1" });
+assert.deepStrictEqual(A.parsePack("modrinth", "fabulously-optimized", "6.*"), { slug: "fabulously-optimized", version: "6.*" });
+assert.ok(A.parsePack("ftb", "x").error);
+assert.deepStrictEqual(A.parsePlayers("Steve, alex\nsteve  Notch_42"), ["Steve", "alex", "Notch_42"]);
+assert.ok(A.parsePlayers("ok_name, b@d").error);
+assert.deepStrictEqual(A.parsePlayers(""), []);
+
+let mc = A.buildMinecraft({ name: "atm10", source: "curseforge", pack: "https://www.curseforge.com/minecraft/modpacks/all-the-mods-10/files/42", memory: 12, whitelist: "Steve", ops: "Alex" }, "sacha");
+assert.ok(!mc.error, mc.error);
+assert.strictEqual(mc.statefulset.metadata.name, mc.statefulset.spec.serviceName, "mc-router auto-scale: StatefulSet name == serviceName");
+assert.strictEqual(mc.service.metadata.name, "atm10");
+assert.strictEqual(mc.service.spec.ports[0].name, "minecraft", "mc-router picks the port named minecraft");
+assert.strictEqual(mc.service.metadata.annotations["mc-router.itzg.me/externalServerName"], "atm10.mc.home.sachaguerin.fr,atm10.mc.sachaguerin.fr");
+const env = Object.fromEntries(mc.statefulset.spec.template.spec.containers[0].env.map(e => [e.name, e.value ?? e.valueFrom]));
+assert.strictEqual(env.TYPE, "AUTO_CURSEFORGE"); assert.strictEqual(env.CF_SLUG, "all-the-mods-10"); assert.strictEqual(env.CF_FILE_ID, "42");
+assert.strictEqual(env.MEMORY, "12G"); assert.strictEqual(env.ENFORCE_WHITELIST, "TRUE"); assert.strictEqual(env.ONLINE_MODE, "TRUE");
+assert.deepStrictEqual(env.WHITELIST, { configMapKeyRef: { name: "atm10-players", key: "whitelist" } });
+assert.ok(env.RCON_PASSWORD.secretKeyRef, "RCON password from the secret, never inline");
+assert.strictEqual(mc.configmap.data.whitelist, "Steve,Alex", "ops are whitelisted too");
+assert.strictEqual(mc.statefulset.spec.template.spec.containers[0].image, "itzg/minecraft-server:java21");
+assert.strictEqual(mc.statefulset.spec.template.spec.containers[0].resources.limits.memory, `${12 * 1024 + 3072}Mi`);
+assert.strictEqual(mc.pvc.metadata.name, "atm10-data");
+const mr = A.buildMinecraft({ name: "cobble", source: "modrinth", pack: "cobblemon-fabric", whitelist: "Steve", java: "17" }, "u");
+const envr = Object.fromEntries(mr.statefulset.spec.template.spec.containers[0].env.map(e => [e.name, e.value]));
+assert.strictEqual(envr.TYPE, "MODRINTH"); assert.strictEqual(envr.MODRINTH_MODPACK, "cobblemon-fabric"); assert.ok(!("MODRINTH_VERSION" in envr) && !("CF_SLUG" in envr));
+for (const badMc of [{ name: "x", source: "curseforge", pack: "atm10" }, { name: "Bad Name", source: "curseforge", pack: "atm10", whitelist: "Steve" },
+  { name: "mc-router", source: "curseforge", pack: "atm10", whitelist: "Steve" }, { name: "a", source: "curseforge", pack: "atm10", whitelist: "Steve", memory: 64 },
+  { name: "a", source: "curseforge", pack: "atm10", whitelist: "Steve", java: "8" }, { name: "a", source: "curseforge", pack: "atm10", whitelist: "Steve", motd: "x\ny" }])
+  assert.ok(A.buildMinecraft(badMc, "u").error, JSON.stringify(badMc));
+
+const rp = A.rconParse(Buffer.concat([A.rconPacket(7, 0, "hello"), A.rconPacket(8, 2, ""), A.rconPacket(9, 0, "par")]).subarray(0, 14 + 5 + 14 + 10));
+assert.deepStrictEqual(rp.packets.map(p => [p.id, p.type, p.body]), [[7, 0, "hello"], [8, 2, ""]]);
+assert.strictEqual(rp.rest.length, 10, "a partial packet waits for more bytes");
+assert.deepStrictEqual(A.parseList("There are 2 of a max of 20 players online: Steve, Alex"), { online: 2, max: 20, names: ["Steve", "Alex"] });
+assert.deepStrictEqual(A.parseList("There are 0 of a max of 20 players online: "), { online: 0, max: 20, names: [] });
+assert.strictEqual(A.parseList("Unknown command"), null);
+const sts = (replicas, ready) => ({ metadata: { name: "atm10", annotations: { "tower.sachaguerin.fr/minecraft": '{"slug":"atm10","memory":8}' } }, spec: { replicas }, status: { readyReplicas: ready } });
+const svcOff = { metadata: { annotations: { "mc-router.itzg.me/autoScaleUp": "false" } } };
+assert.strictEqual(A.mcView(sts(0, 0), {}, null, null).state, "asleep");
+assert.strictEqual(A.mcView(sts(0, 0), svcOff, null, null).state, "stopped");
+assert.strictEqual(A.mcView(sts(1, 1), {}, null, null).state, "online");
+assert.strictEqual(A.mcView(sts(1, 0), {}, { status: { containerStatuses: [{ name: "mc", restartCount: 3, state: { waiting: { reason: "CrashLoopBackOff" } } }] } }, null).state, "failing");
+assert.strictEqual(A.mcView(sts(1, 0), {}, null, { data: { whitelist: "Steve,Alex", ops: "" } }).whitelist.length, 2);
 console.log("api.test OK");

@@ -154,6 +154,16 @@
   dialog .row { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
   dialog .btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
   dialog .err { color: var(--critical); min-height: 1.2em; margin-top: 8px; }
+  .mc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr)); gap: 12px; }
+  .mc-card h3 { margin: 0; font-size: 16px; display: flex; gap: 10px; align-items: center; justify-content: space-between; }
+  .mc-card .sub { color: var(--text-secondary); font-size: 12px; margin: 3px 0 10px; word-break: break-word; }
+  .mc-card .addr { display: flex; gap: 6px; align-items: center; margin: 4px 0; font: 12px var(--mono); }
+  .mc-card .addr code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: var(--surface-2); padding: 3px 6px; border-radius: 4px; }
+  .mc-card .addr small { width: 52px; color: var(--text-muted); font-family: inherit; }
+  .mc-card .who { font-size: 12px; color: var(--text-secondary); margin: 8px 0; min-height: 1.3em; }
+  .mc-card .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .mc-console { height: min(52vh, 460px); overflow: auto; white-space: pre-wrap; word-break: break-word; padding: 8px; margin: 0; }
+  .mc-cmd { display: flex; gap: 8px; margin-top: 8px; } .mc-cmd input { flex: 1; font-family: var(--mono); }
   .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); z-index: 40; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 9px 14px; box-shadow: 0 8px 30px rgba(0,0,0,.5); max-width: calc(100vw - 24px); }
   .toast.bad { border-color: var(--critical); }
   .d-kind { display: grid; gap: 14px; } .d-kind:empty { display: none; }
@@ -288,6 +298,18 @@
     </div>
   </section>
 
+  <section aria-labelledby="h-mc">
+    <h2 id="h-mc">Minecraft <span class="meta" id="mc-count"></span></h2>
+    <div class="panel">
+      <div class="toolbar">
+        <span class="meta" id="mc-hint">Modded servers from CurseForge or Modrinth. Idle servers fall asleep after 15 min and wake up when someone joins.</span>
+        <span class="spacer"></span>
+        <button class="primary" id="mc-new">+ New server</button>
+      </div>
+      <div class="mc-grid" id="mc-grid"><div class="empty">Loading…</div></div>
+    </div>
+  </section>
+
   <section aria-labelledby="h-storage">
     <h2 id="h-storage">Storage <span class="meta" id="st-count"></span></h2>
     <div class="st-disks" id="st-disks"></div>
@@ -370,6 +392,66 @@
     <div class="err" id="n-err" role="alert"></div>
     <div class="btns"><button class="primary" id="n-go" value="ok" style="order:2">Create</button><button value="cancel" formnovalidate>Cancel</button></div>
   </form>
+</dialog>
+
+<dialog id="dlg-mc" aria-labelledby="dlg-mc-t">
+  <form method="dialog" id="mc-form">
+    <h2 id="dlg-mc-t">New Minecraft server</h2>
+    <div class="row">
+      <div><label for="mc-name">Name (becomes the address)</label><input id="mc-name" required pattern="[a-z0-9]([-a-z0-9]*[a-z0-9])?" maxlength="30" placeholder="atm10" autocapitalize="none" spellcheck="false"></div>
+      <div><label for="mc-src">Source</label><select id="mc-src"><option value="curseforge">CurseForge</option><option value="modrinth">Modrinth</option></select></div>
+    </div>
+    <label for="mc-pack">Modpack: page link or slug</label><input id="mc-pack" required placeholder="https://www.curseforge.com/minecraft/modpacks/all-the-mods-10" autocapitalize="none" spellcheck="false">
+    <div class="row">
+      <div><label for="mc-ver" id="mc-ver-l">Version (file id, empty = latest)</label><input id="mc-ver" placeholder="latest" autocapitalize="none" spellcheck="false"></div>
+      <div><label for="mc-java">Java</label><select id="mc-java"><option value="21">21 · MC 1.20.5+</option><option value="17">17 · MC 1.18 – 1.20.4</option><option value="25">25 · newest</option><option value="8">8 · MC ≤ 1.16 (Modrinth only)</option></select></div>
+    </div>
+    <div class="row">
+      <div><label for="mc-mem">Memory (GB of heap)</label><input id="mc-mem" type="number" min="2" max="24" value="8"></div>
+      <div><label for="mc-disk">Disk (GB)</label><input id="mc-disk" type="number" min="5" max="200" value="30"></div>
+    </div>
+    <label for="mc-white">Whitelist: Minecraft usernames (comma or one per line)</label><textarea id="mc-white" required spellcheck="false" autocapitalize="none" placeholder="Steve, Alex"></textarea>
+    <label for="mc-ops">Ops (admins, also whitelisted)</label><textarea id="mc-ops" spellcheck="false" autocapitalize="none" style="min-height:40px"></textarea>
+    <label for="mc-motd">MOTD (optional)</label><input id="mc-motd" maxlength="59">
+    <div class="meta">The first start downloads the whole pack: 5 to 20 minutes. Worlds are backed up to the NAS every 30 minutes while someone plays.</div>
+    <div class="err" id="mc-err" role="alert"></div>
+    <div class="btns"><button class="primary" id="mc-go" value="ok" style="order:2">Create</button><button value="cancel" formnovalidate>Cancel</button></div>
+  </form>
+</dialog>
+
+<dialog id="dlg-mcp" aria-labelledby="dlg-mcp-t">
+  <form method="dialog" id="mcp-form">
+    <h2 id="dlg-mcp-t">Players</h2>
+    <label for="mcp-white">Whitelist</label><textarea id="mcp-white" spellcheck="false" autocapitalize="none" style="min-height:110px"></textarea>
+    <label for="mcp-ops">Ops</label><textarea id="mcp-ops" spellcheck="false" autocapitalize="none"></textarea>
+    <div class="meta">Applied right away when the server is online, and at every start.</div>
+    <div class="err" id="mcp-err" role="alert"></div>
+    <div class="btns"><button class="primary" id="mcp-go" value="ok" style="order:2">Save</button><button value="cancel" formnovalidate>Cancel</button></div>
+  </form>
+</dialog>
+
+<dialog id="dlg-mce" aria-labelledby="dlg-mce-t">
+  <form method="dialog" id="mce-form">
+    <h2 id="dlg-mce-t">Server settings</h2>
+    <div class="meta" id="mce-pack"></div>
+    <div class="row">
+      <div><label for="mce-ver" id="mce-ver-l">Version (empty = latest)</label><input id="mce-ver" placeholder="latest" autocapitalize="none" spellcheck="false"></div>
+      <div><label for="mce-java">Java</label><select id="mce-java"><option value="21">21</option><option value="17">17</option><option value="25">25</option><option value="8">8</option></select></div>
+    </div>
+    <div class="row">
+      <div><label for="mce-mem">Memory (GB of heap)</label><input id="mce-mem" type="number" min="2" max="24"></div>
+      <div><label for="mce-motd">MOTD</label><input id="mce-motd" maxlength="59"></div>
+    </div>
+    <div class="meta">Saving restarts the server. A new pack version is installed at startup, over the same world.</div>
+    <div class="err" id="mce-err" role="alert"></div>
+    <div class="btns"><button class="primary" id="mce-go" value="ok" style="order:2">Save &amp; restart</button><button value="cancel" formnovalidate>Cancel</button></div>
+  </form>
+</dialog>
+
+<dialog id="dlg-mcc" class="wide" aria-labelledby="dlg-mcc-t" style="width:min(900px, calc(100vw - 24px))">
+  <div class="head"><h2 id="dlg-mcc-t">Console</h2><div class="actions"><button id="mcc-close">Close</button></div></div>
+  <pre class="logs mc-console" id="mcc-log" role="log" aria-label="Server log, newest last"></pre>
+  <form class="mc-cmd" id="mcc-form"><input id="mcc-in" placeholder="say hello · whitelist list · time set day" autocapitalize="none" spellcheck="false" aria-label="Command"><button class="primary">Send</button></form>
 </dialog>
 
 <dialog id="dlg-pod" class="wide" aria-labelledby="pd-title">
@@ -898,7 +980,7 @@ async function refreshAll() {
   const guard = (name, p) => p.catch(e => { errors.push(`${name}: ${e.message}`); return null; });
   if (!state.nodes.length) await guard("nodes", loadNodes());
   const [nodesRes, , , alerts] = await Promise.all([
-    guard("hardware", renderNodes()), guard("trends", renderTrends()), guard("pods", loadPods()), guard("alerts", loadAlerts()), guard("workloads", loadWorkloads()), guard("storage", loadStorageView()),
+    guard("hardware", renderNodes()), guard("trends", renderTrends()), guard("pods", loadPods()), guard("alerts", loadAlerts()), guard("workloads", loadWorkloads()), guard("storage", loadStorageView()), guard("minecraft", loadMinecraft()),
     state.live ? guard("logs", loadLogs()) : null,
   ]);
   const bad = state.pods.filter(p => p.problem).length, running = state.pods.filter(p => p.phase === "Running").length;
@@ -1256,6 +1338,150 @@ $("#new-form").onsubmit = async ev => {
     await api("workloads", "POST", { name: $("#n-name").value.trim(), namespace: $("#n-ns").value, image: $("#n-image").value.trim(), replicas: $("#n-rep").value, port: $("#n-port").value, env: $("#n-env").value });
     toast(`Created ${$("#n-ns").value}/${$("#n-name").value}`); $("#dlg-new").close(); $("#new-form").reset(); setTimeout(loadWorkloads, 1500);
   } catch (e) { $("#n-err").textContent = e.message; } finally { go.disabled = false; }
+};
+
+/* ---------- Minecraft servers (tower api sidecar + mc-router) ---------- */
+state.mc = [];
+const MC_STATE = { online: ["good", "Online"], starting: ["warning", "Starting…"], asleep: ["neutral", "Asleep"], stopped: ["warning", "Stopped"], failing: ["critical", "Failing"] };
+const MC_SRC = { curseforge: "CurseForge", modrinth: "Modrinth" };
+async function loadMinecraft() {
+  let r;
+  try { r = await api("minecraft"); }
+  catch (e) { $("#mc-grid").replaceChildren(el("div", { className: "err-banner", textContent: `Cannot list Minecraft servers: ${e.message}` })); throw e; }
+  state.mc = r.servers; state.mcDomains = r.domains;
+  renderMinecraft();
+}
+function mcStatus(s) {
+  const [kind, text] = MC_STATE[s.state] || ["warning", s.state];
+  return kind === "neutral" ? el("span", { className: "status", textContent: `💤 ${text}`, style: "color:var(--text-secondary)" }) : statusEl(kind, s.state === "failing" && s.reason ? `${text} · ${s.reason}` : text);
+}
+function copyBtn(text) {
+  const b = el("button", { textContent: "Copy", title: `Copy ${text}`, ariaLabel: `Copy ${text}` });
+  b.onclick = async () => { try { await navigator.clipboard.writeText(text); toast(`Copied ${text}`); } catch { toast(text); } };
+  return b;
+}
+function renderMinecraft() {
+  const list = state.mc, online = list.filter(s => s.state === "online");
+  $("#mc-count").textContent = list.length ? `· ${list.length} (${online.length} online, ${online.reduce((n, s) => n + (s.players?.online || 0), 0)} playing)` : "";
+  if (!list.length) { $("#mc-grid").replaceChildren(el("div", { className: "empty", textContent: "No server yet: + New server, paste a modpack link." })); return; }
+  $("#mc-grid").replaceChildren(...list.map(s => {
+    const pack = `${MC_SRC[s.source] || s.source} · ${s.slug} · ${s.version || "latest"}`;
+    const addrs = (s.hosts || []).map(h => el("div", { className: "addr" }, el("small", { textContent: h.includes(".home.") ? "LAN/VPN" : "Internet" }), el("code", { textContent: h, title: h }), copyBtn(h)));
+    const who = s.state === "online" ? s.players ? `${s.players.online}/${s.players.max} online${s.players.names.length ? ` · ${s.players.names.join(", ")}` : ""}` : "online"
+      : s.state === "asleep" ? "Joining wakes it up (it takes a few minutes for a modpack)." : s.state === "stopped" ? "Stopped: joining does not wake it. Start it here."
+      : s.state === "starting" ? `Starting${s.restarts ? ` · ${s.restarts} restarts` : ""}: the first start downloads the pack.` : `The server keeps crashing (${s.restarts} restarts): open the console.`;
+    const btns = [];
+    const b = (text, title, fn, cls) => { const x = el("button", { textContent: text, title, className: cls || "", ariaLabel: `${title} ${s.name}` }); x.onclick = () => fn(x); btns.push(x); };
+    const run = (x, label, fn) => { x.disabled = true; fn().then(() => { toast(`${label} ✓`); setTimeout(loadMinecraft, 1500); }, e => toast(`${label} failed: ${e.message}`, true)).finally(() => { x.disabled = false; }); };
+    if (s.state === "asleep" || s.state === "stopped") b("Start", "Start now", x => run(x, `Start ${s.name}`, () => api(`minecraft/${s.name}/start`, "POST")), "primary");
+    else b("Stop", "Stop (joining will not wake it)", async x => { if (await ask(`Stop ${s.name}?`, `Players are disconnected and the world is saved. It stays off until you press Start${s.players?.online ? ` (${s.players.online} playing now)` : ""}.`, "Stop", true)) run(x, `Stop ${s.name}`, () => api(`minecraft/${s.name}/stop`, "POST")); }, "danger");
+    if (s.state !== "asleep" && s.state !== "stopped") b("Restart", "Restart the server", async x => { if (await ask(`Restart ${s.name}?`, "Players are disconnected; a modpack takes a few minutes to come back.", "Restart")) run(x, `Restart ${s.name}`, () => api(`minecraft/${s.name}/restart`, "POST")); });
+    b("Console", "Logs and commands", () => openMcConsole(s));
+    b("Players", "Whitelist and ops", () => openMcPlayers(s));
+    b("Settings", "Version, memory, Java", () => openMcSettings(s));
+    b("Delete", "Delete this server", () => deleteMc(s), "danger");
+    return el("div", { className: "panel mc-card" },
+      el("h3", {}, el("span", { textContent: s.name }), mcStatus(s)),
+      el("div", { className: "sub", textContent: `${pack} · ${s.memory} GB · Java ${s.java}${s.createdBy ? ` · by ${s.createdBy}` : ""}` }),
+      ...addrs, el("div", { className: "who", textContent: who }),
+      el("div", { className: "meta", textContent: `Whitelist: ${s.whitelist.join(", ") || "–"}${s.ops.length ? ` · Ops: ${s.ops.join(", ")}` : ""}` }),
+      el("div", { className: "actions" }, ...btns));
+  }));
+}
+// new server
+const mcVerLabel = (src, id) => { $(id).textContent = src === "modrinth" ? "Version (number or id, * allowed, empty = latest)" : "Version (file id, empty = latest)"; };
+$("#mc-src").onchange = e => { mcVerLabel(e.target.value, "#mc-ver-l"); $("#mc-pack").placeholder = e.target.value === "modrinth" ? "https://modrinth.com/modpack/cobblemon-fabric" : "https://www.curseforge.com/minecraft/modpacks/all-the-mods-10"; };
+// pasting a link picks the source and suggests a name
+$("#mc-pack").oninput = e => {
+  const v = e.target.value.trim(), m = v.match(/(curseforge\.com\/minecraft\/modpacks|modrinth\.com\/modpack)\/([A-Za-z0-9_-]+)/);
+  if (!m) return;
+  $("#mc-src").value = m[1].startsWith("modrinth") ? "modrinth" : "curseforge"; $("#mc-src").onchange({ target: $("#mc-src") });
+  if (!$("#mc-name").value) $("#mc-name").value = m[2].toLowerCase().replace(/^all-the-mods-/, "atm").replace(/[^a-z0-9-]/g, "-").slice(0, 30).replace(/-+$/, "");
+};
+$("#mc-new").onclick = () => { $("#mc-err").textContent = ""; $("#dlg-mc").showModal(); $("#mc-pack").focus(); };
+$("#mc-form").onsubmit = async ev => {
+  if (ev.submitter?.value !== "ok") return;
+  ev.preventDefault();
+  if (!$("#mc-form").reportValidity()) return;
+  const go = $("#mc-go"); go.disabled = true; $("#mc-err").textContent = "";
+  try {
+    const r = await api("minecraft", "POST", { name: $("#mc-name").value.trim(), source: $("#mc-src").value, pack: $("#mc-pack").value.trim(), version: $("#mc-ver").value.trim(),
+      java: $("#mc-java").value, memory: Number($("#mc-mem").value), disk: Number($("#mc-disk").value), whitelist: $("#mc-white").value, ops: $("#mc-ops").value, motd: $("#mc-motd").value.trim() });
+    toast(`Created ${r.name}${r.reusedWorld ? " (kept world reused)" : ""}: installing the pack…`); $("#dlg-mc").close(); $("#mc-form").reset(); setTimeout(loadMinecraft, 1500);
+  } catch (e) { $("#mc-err").textContent = e.message; } finally { go.disabled = false; }
+};
+// players
+function openMcPlayers(s) {
+  state.mcEdit = s; $("#dlg-mcp-t").textContent = `Players · ${s.name}`; $("#mcp-err").textContent = "";
+  $("#mcp-white").value = s.whitelist.join("\n"); $("#mcp-ops").value = s.ops.join("\n"); $("#dlg-mcp").showModal();
+}
+$("#mcp-form").onsubmit = async ev => {
+  if (ev.submitter?.value !== "ok") return;
+  ev.preventDefault();
+  const go = $("#mcp-go"); go.disabled = true; $("#mcp-err").textContent = "";
+  try {
+    const r = await api(`minecraft/${state.mcEdit.name}/players`, "PUT", { whitelist: $("#mcp-white").value, ops: $("#mcp-ops").value });
+    toast(`Players saved${r.live ? " and applied live" : ": applied at next start"}`); $("#dlg-mcp").close(); setTimeout(loadMinecraft, 500);
+  } catch (e) { $("#mcp-err").textContent = e.message; } finally { go.disabled = false; }
+};
+// settings
+function openMcSettings(s) {
+  state.mcEdit = s; $("#dlg-mce-t").textContent = `Settings · ${s.name}`; $("#mce-err").textContent = "";
+  $("#mce-pack").textContent = `${MC_SRC[s.source] || s.source} · ${s.slug}`; mcVerLabel(s.source, "#mce-ver-l");
+  $("#mce-ver").value = s.version || ""; $("#mce-java").value = s.java; $("#mce-mem").value = s.memory; $("#mce-motd").value = s.motd || "";
+  $("#dlg-mce").showModal();
+}
+$("#mce-form").onsubmit = async ev => {
+  if (ev.submitter?.value !== "ok") return;
+  ev.preventDefault();
+  const go = $("#mce-go"); go.disabled = true; $("#mce-err").textContent = "";
+  try {
+    await api(`minecraft/${state.mcEdit.name}`, "PATCH", { version: $("#mce-ver").value.trim(), java: $("#mce-java").value, memory: Number($("#mce-mem").value), motd: $("#mce-motd").value.trim() });
+    toast(`Saved: ${state.mcEdit.name} restarts`); $("#dlg-mce").close(); setTimeout(loadMinecraft, 1500);
+  } catch (e) { $("#mce-err").textContent = e.message; } finally { go.disabled = false; }
+};
+// delete: the world (PVC) is kept unless asked; NAS backups always stay
+function deleteMc(s) {
+  const world = el("input", { type: "checkbox", id: "mcd-world" });
+  const ok = el("button", { textContent: "Delete server", className: "danger", value: "ok" }), no = el("button", { textContent: "Cancel", value: "cancel" });
+  const d = el("dialog", {}, el("h2", { textContent: `Delete ${s.name}?` }),
+    el("div", { className: "meta", textContent: "The server is removed. Its backups on the NAS stay. Keeping the world lets a new server with the same name pick it up again." }),
+    el("label", { className: "check" }, world, "Also delete the world (cannot be undone)"),
+    el("form", { method: "dialog" }, el("div", { className: "btns" }, no, ok)));
+  d.onclose = async () => {
+    d.remove();
+    if (d.returnValue !== "ok") return;
+    try { const r = await api(`minecraft/${s.name}${world.checked ? "?world=delete" : ""}`, "DELETE"); toast(`Deleted ${s.name} (world ${r.world})`); loadMinecraft(); }
+    catch (e) { toast(`Delete failed: ${e.message}`, true); }
+  };
+  document.body.append(d); d.showModal(); no.focus();
+}
+// console: log tail every 3 s while open, commands over RCON
+let mcTimer = null;
+async function mcLogTick() {
+  const s = state.mcConsole; if (!s) return;
+  try {
+    const r = await api(`minecraft/${s.name}/logs?lines=400`), box = $("#mcc-log");
+    const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+    box.textContent = r.lines.length ? r.lines.join("\n") + (state.mcOut ? `\n\n${state.mcOut}` : "") : r.note || "No output yet";
+    if (atEnd) box.scrollTop = box.scrollHeight;
+  } catch (e) { $("#mcc-log").textContent = e.message; }
+}
+function openMcConsole(s) {
+  state.mcConsole = s; state.mcOut = ""; $("#dlg-mcc-t").textContent = `Console · ${s.name}`; $("#mcc-log").textContent = "Loading…";
+  $("#dlg-mcc").showModal(); $("#mcc-in").focus();
+  mcLogTick().then(() => { const b = $("#mcc-log"); b.scrollTop = b.scrollHeight; });
+  clearInterval(mcTimer); mcTimer = setInterval(mcLogTick, 3000);
+}
+$("#mcc-close").onclick = () => $("#dlg-mcc").close();
+$("#dlg-mcc").onclose = () => { clearInterval(mcTimer); state.mcConsole = null; };
+$("#mcc-form").onsubmit = async ev => {
+  ev.preventDefault();
+  const cmd = $("#mcc-in").value.trim(), s = state.mcConsole; if (!cmd || !s) return;
+  $("#mcc-in").value = "";
+  try { const r = await api(`minecraft/${s.name}/command`, "POST", { command: cmd }); state.mcOut = `${state.mcOut ? state.mcOut + "\n" : ""}> ${cmd}\n${r.output || "(no output)"}`.split("\n").slice(-40).join("\n"); }
+  catch (e) { state.mcOut = `${state.mcOut ? state.mcOut + "\n" : ""}> ${cmd}\n✖ ${e.message}`; }
+  await mcLogTick(); const b = $("#mcc-log"); b.scrollTop = b.scrollHeight;
 };
 
 /* ---------- account ---------- */

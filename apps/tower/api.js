@@ -3,7 +3,7 @@
 // et actions sur les workloads Kubernetes (redémarrer, arrêter, démarrer, scaler, créer, supprimer).
 // Aucune dépendance : Node standard. Tourne en sidecar de nginx (127.0.0.1:8081), qui fait l'auth_request.
 // Comptes, clé de session et code d'invitation sont stockés dans le Secret "tower-users" (créé au premier démarrage).
-const http = require("http"), https = require("https"), http2 = require("http2"), crypto = require("crypto"), fs = require("fs");
+const http = require("http"), https = require("https"), http2 = require("http2"), crypto = require("crypto"), fs = require("fs"), net = require("net");
 
 const NS = process.env.POD_NAMESPACE || "logging";
 const STORE = "tower-users";
@@ -362,6 +362,190 @@ async function moveWorkload(ns, owner, to, rwo, podName) {
   return "rolling update";
 }
 
+/* ---------- Minecraft servers (ns minecraft, routed by mc-router) ---------- */
+// One server = StatefulSet + Service with the same name (mc-router's auto-scale needs that), PVC <name>-data,
+// ConfigMap <name>-players (whitelist, ops). The whitelist is always enforced: the router is reachable from the internet.
+const MC_NS = "minecraft", MC_KIND = "tower.sachaguerin.fr/kind", MC_SPEC = "tower.sachaguerin.fr/minecraft";
+const MC_DOMAINS = (process.env.MC_DOMAINS || "mc.home.sachaguerin.fr,mc.sachaguerin.fr").split(",").map(s => s.trim()).filter(Boolean);
+const MC_NODE = process.env.MC_NODE || "talosmaster";
+const MC_BACKUP_NFS = { server: process.env.MC_BACKUP_SERVER || "192.168.10.33", path: process.env.MC_BACKUP_PATH || "/mnt/Storage/minecraft-backups" };
+const MC_JAVA = ["25", "21", "17", "8"];
+const PLAYER_RE = /^[A-Za-z0-9_]{3,16}$/;
+const bad = msg => ({ error: msg });
+
+// A modpack page link or a bare slug -> { slug, version }. CurseForge versions are file ids, Modrinth ones version numbers or ids.
+function parsePack(source, input, version = "") {
+  const s = String(input || "").trim(), v = String(version || "").trim();
+  if (source === "curseforge") {
+    const m = s.match(/^https?:\/\/(?:www\.)?curseforge\.com\/minecraft\/modpacks\/([a-z0-9][a-z0-9-]{0,99})(?:\/files\/(\d+))?\/?(?:[?#].*)?$/);
+    const slug = m ? m[1] : s, ver = v || (m && m[2]) || "";
+    if (!/^[a-z0-9][a-z0-9-]{0,99}$/.test(slug)) return bad("CurseForge: paste the modpack page link or its slug (e.g. all-the-mods-10)");
+    if (ver && !/^\d{1,12}$/.test(ver)) return bad("CurseForge version: the file id (the number in …/files/<id>), or empty for the latest");
+    return { slug, version: ver };
+  }
+  if (source === "modrinth") {
+    const m = s.match(/^https?:\/\/(?:www\.)?modrinth\.com\/modpack\/([A-Za-z0-9_-]{1,100})(?:\/version\/([A-Za-z0-9.+_-]{1,64}))?\/?(?:[?#].*)?$/);
+    const slug = m ? m[1] : s, ver = v || (m && m[2]) || "";
+    if (!/^[A-Za-z0-9_-]{2,100}$/.test(slug)) return bad("Modrinth: paste the modpack page link or its slug (e.g. cobblemon-fabric)");
+    if (ver && !/^[A-Za-z0-9.+_*-]{1,64}$/.test(ver)) return bad("Modrinth version: a version number or id, or empty for the latest");
+    return { slug, version: ver };
+  }
+  return bad("Source: curseforge or modrinth");
+}
+// "Steve, alex\nNotch" -> ["Steve","alex","Notch"] (deduplicated case-insensitively, original case kept)
+function parsePlayers(v, label = "Players") {
+  const list = (Array.isArray(v) ? v : String(v || "").split(/[\s,;]+/)).map(x => String(x).trim()).filter(Boolean);
+  const out = [], seen = new Set();
+  for (const p of list) {
+    if (!PLAYER_RE.test(p)) return bad(`${label}: "${p.slice(0, 20)}" is not a Minecraft username (3-16 letters, digits, _)`);
+    if (!seen.has(p.toLowerCase())) { seen.add(p.toLowerCase()); out.push(p); }
+  }
+  if (out.length > 200) return bad(`${label}: at most 200`);
+  return out;
+}
+const mcHosts = name => MC_DOMAINS.map(d => `${name}.${d}`);
+// The "mc" container, rebuilt from the stored spec on every edit (so removed options really go away)
+function mcContainer(name, spec) {
+  const env = [["EULA", "TRUE"], ["MEMORY", `${spec.memory}G`], ["USE_AIKAR_FLAGS", "true"], ["ONLINE_MODE", "TRUE"],
+    ["ENABLE_WHITELIST", "TRUE"], ["ENFORCE_WHITELIST", "TRUE"], ["EXISTING_WHITELIST_FILE", "SYNCHRONIZE"], ["EXISTING_OPS_FILE", "SYNCHRONIZE"],
+    // modpacks: flying mods and long world-gen ticks must not kick players or kill the server
+    ["ALLOW_FLIGHT", "TRUE"], ["MAX_TICK_TIME", "-1"], ["SNOOPER_ENABLED", "false"], ["STOP_DURATION", "90"],
+    ["MOTD", spec.motd || `${name} · ${spec.slug}`]];
+  if (spec.source === "curseforge") { env.push(["TYPE", "AUTO_CURSEFORGE"], ["CF_SLUG", spec.slug]); if (spec.version) env.push(["CF_FILE_ID", spec.version]); }
+  else { env.push(["TYPE", "MODRINTH"], ["MODRINTH_MODPACK", spec.slug]); if (spec.version) env.push(["MODRINTH_VERSION", spec.version]); }
+  const ref = (cm, key) => ({ valueFrom: cm ? { configMapKeyRef: { name: `${name}-players`, key } } : { secretKeyRef: { name: "minecraft", key } } });
+  const heapMi = spec.memory * 1024;
+  return {
+    name: "mc", image: `itzg/minecraft-server:java${spec.java}`,
+    env: [...env.map(([k, v]) => ({ name: k, value: v })), { name: "WHITELIST", ...ref(true, "whitelist") }, { name: "OPS", ...ref(true, "ops") }, { name: "RCON_PASSWORD", ...ref(false, "rcon-password") }],
+    ports: [{ name: "minecraft", containerPort: 25565 }, { name: "rcon", containerPort: 25575 }],
+    // native memory of modded servers sits well above the heap
+    resources: { requests: { cpu: "1", memory: `${heapMi + 1024}Mi` }, limits: { memory: `${heapMi + 3072}Mi` } },
+    // the first start downloads the whole pack: allow up to 40 minutes before calling it failed
+    startupProbe: { exec: { command: ["mc-health"] }, periodSeconds: 10, failureThreshold: 240 },
+    readinessProbe: { exec: { command: ["mc-health"] }, periodSeconds: 15, failureThreshold: 4 },
+    volumeMounts: [{ name: "data", mountPath: "/data" }],
+  };
+}
+function buildMinecraft(f, createdBy) {
+  const name = String(f.name || "").trim().toLowerCase();
+  if (!DNS_RE.test(name) || name.length > 30) return bad("Name: lowercase letters, digits and -, at most 30 characters (it becomes the address)");
+  if (["mc-router", "minecraft"].includes(name)) return bad("This name is reserved");
+  const source = f.source === "modrinth" ? "modrinth" : f.source === "curseforge" ? "curseforge" : null;
+  if (!source) return bad("Source: curseforge or modrinth");
+  const pack = parsePack(source, f.pack, f.version); if (pack.error) return pack;
+  const memory = Number(f.memory ?? 8), disk = Number(f.disk ?? 30), java = String(f.java ?? "21");
+  if (!Number.isInteger(memory) || memory < 2 || memory > 24) return bad("Memory: 2 to 24 GB");
+  if (!Number.isInteger(disk) || disk < 5 || disk > 200) return bad("Disk: 5 to 200 GB");
+  if (!MC_JAVA.includes(java)) return bad(`Java: ${MC_JAVA.join(", ")}`);
+  if (java === "8" && source === "curseforge") return bad("CurseForge on Java 8 needs a personal API key: pick Java 17 or newer");
+  const motd = String(f.motd || "").trim(); if (motd.length > 59 || /[\n\r]/.test(motd)) return bad("MOTD: one line, at most 59 characters");
+  const ops = parsePlayers(f.ops, "Ops"); if (ops.error) return ops;
+  let white = parsePlayers(f.whitelist, "Whitelist"); if (white.error) return white;
+  white = parsePlayers([...white, ...ops]);   // ops can always join
+  if (!white.length) return bad("Whitelist: add at least one player (the server is reachable from the internet)");
+  const spec = { source, slug: pack.slug, version: pack.version, memory, disk, java, ...(motd ? { motd } : {}) };
+  const labels = { app: name, [MANAGED]: "tower", [MC_KIND]: "minecraft" };
+  const meta = (n, extra = {}) => ({ name: n, namespace: MC_NS, labels, ...extra });
+  const statefulset = {
+    apiVersion: "apps/v1", kind: "StatefulSet",
+    metadata: meta(name, { annotations: { "tower.sachaguerin.fr/created-by": createdBy, [MC_SPEC]: JSON.stringify(spec) } }),
+    spec: {
+      serviceName: name, replicas: 1, selector: { matchLabels: { app: name } },
+      template: {
+        metadata: { labels },
+        spec: {
+          nodeSelector: { [HOST]: MC_NODE }, terminationGracePeriodSeconds: 120, enableServiceLinks: false,
+          securityContext: { runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, fsGroupChangePolicy: "OnRootMismatch" },
+          initContainers: [{ name: "backup-dir", image: "busybox:1.37", command: ["mkdir", "-p", `/backups/${name}`], volumeMounts: [{ name: "backups", mountPath: "/backups" }] }],
+          containers: [mcContainer(name, spec), {
+            // restic (deduplicated) every 30 min while someone plays, to the NAS; the nightly restic job copies it offsite
+            name: "backup", image: "itzg/mc-backup:latest",
+            env: [["BACKUP_METHOD", "restic"], ["RESTIC_REPOSITORY", `/backups/${name}`], ["RESTIC_HOSTNAME", name], ["RESTIC_CACHE_DIR", "/tmp/restic-cache"],
+              ["SRC_DIR", "/data"], ["BACKUP_INTERVAL", "30m"], ["INITIAL_DELAY", "10m"], ["PAUSE_IF_NO_PLAYERS", "true"],
+              ["PRUNE_RESTIC_RETENTION", "--keep-within 2d --keep-daily 7 --keep-weekly 8"], ["EXCLUDES", "*.jar,cache,logs,*.tmp,.cache"],
+              ["RCON_HOST", "localhost"], ["RCON_PORT", "25575"]].map(([k, v]) => ({ name: k, value: v }))
+              .concat([{ name: "RESTIC_PASSWORD", valueFrom: { secretKeyRef: { name: "minecraft", key: "restic-password" } } },
+                { name: "RCON_PASSWORD", valueFrom: { secretKeyRef: { name: "minecraft", key: "rcon-password" } } }]),
+            resources: { requests: { cpu: "50m", memory: "128Mi" }, limits: { memory: "1Gi" } },
+            volumeMounts: [{ name: "data", mountPath: "/data", readOnly: true }, { name: "backups", mountPath: "/backups" }],
+          }],
+          volumes: [{ name: "data", persistentVolumeClaim: { claimName: `${name}-data` } }, { name: "backups", nfs: MC_BACKUP_NFS }],
+        },
+      },
+    },
+  };
+  const service = {
+    apiVersion: "v1", kind: "Service",
+    metadata: meta(name, { annotations: { "mc-router.itzg.me/externalServerName": mcHosts(name).join(",") } }),
+    spec: { selector: { app: name }, ports: [{ name: "minecraft", port: 25565, targetPort: "minecraft" }, { name: "rcon", port: 25575, targetPort: "rcon" }] },
+  };
+  const pvc = { apiVersion: "v1", kind: "PersistentVolumeClaim", metadata: meta(`${name}-data`), spec: { accessModes: ["ReadWriteOnce"], storageClassName: "longhorn", resources: { requests: { storage: `${disk}Gi` } } } };
+  const configmap = { apiVersion: "v1", kind: "ConfigMap", metadata: meta(`${name}-players`), data: { whitelist: white.join(","), ops: ops.join(",") } };
+  return { name, spec, statefulset, service, pvc, configmap };
+}
+// RCON (Source RCON protocol): int32 LE length, id, type, body, two NULs
+function rconPacket(id, type, body) {
+  const b = Buffer.from(body, "utf8"), p = Buffer.alloc(14 + b.length);
+  p.writeInt32LE(10 + b.length, 0); p.writeInt32LE(id, 4); p.writeInt32LE(type, 8); b.copy(p, 12);
+  return p;
+}
+function rconParse(buf) {
+  const out = []; let off = 0;
+  while (buf.length - off >= 4) {
+    const len = buf.readInt32LE(off); if (len < 10 || buf.length - off - 4 < len) break;
+    out.push({ id: buf.readInt32LE(off + 4), type: buf.readInt32LE(off + 8), body: buf.subarray(off + 12, off + 4 + len - 2).toString("utf8") });
+    off += 4 + len;
+  }
+  return { packets: out, rest: buf.subarray(off) };
+}
+const stripColors = s => s.replace(/§./g, "");
+function rcon(host, password, commands, { port = 25575, timeout = 5000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const sock = net.connect(port, host), out = [];
+    let buf = Buffer.alloc(0), authed = false, i = 0;
+    const done = (err, v) => { clearTimeout(timer); sock.destroy(); err ? reject(err) : resolve(v); };
+    const timer = setTimeout(() => done(new Error("RCON timeout")), timeout);
+    const next = () => { if (i >= commands.length) return done(null, out); sock.write(rconPacket(100 + i, 2, commands[i])); };
+    sock.on("connect", () => sock.write(rconPacket(1, 3, password)));
+    sock.on("data", d => {
+      const r = rconParse(Buffer.concat([buf, d])); buf = r.rest;
+      for (const p of r.packets) {
+        if (!authed) { if (p.id === -1) return done(new Error("RCON authentication failed")); if (p.id === 1 && p.type === 2) { authed = true; next(); } continue; }
+        if (p.id === 100 + i) { out.push(stripColors(p.body)); i++; next(); }
+      }
+    });
+    sock.on("error", e => done(new Error(`RCON: ${e.message}`)));
+  });
+}
+// "There are 2 of a max of 20 players online: Steve, Alex" (formats vary a little between versions)
+function parseList(s) {
+  const m = String(s || "").match(/There are (\d+)\s*(?:of a max of|\/)\s*(\d+) players online:?\s*(.*)$/s);
+  if (!m) return null;
+  return { online: Number(m[1]), max: Number(m[2]), names: m[3].split(",").map(x => x.trim()).filter(Boolean) };
+}
+// state shown in Tower: online | starting | asleep (mc-router wakes it on join) | stopped (wake disabled) | failing
+function mcView(sts, svc, pod, cm) {
+  let spec = {}; try { spec = JSON.parse(sts.metadata.annotations?.[MC_SPEC] || "{}"); } catch {}
+  const replicas = sts.spec.replicas ?? 1, ready = sts.status?.readyReplicas ?? 0;
+  const wakeOff = svc?.metadata?.annotations?.["mc-router.itzg.me/autoScaleUp"] === "false";
+  const cs = (pod?.status?.containerStatuses || []).find(c => c.name === "mc");
+  const waiting = cs?.state?.waiting?.reason, restarts = cs?.restartCount || 0;
+  const state = replicas === 0 ? (wakeOff ? "stopped" : "asleep") : ready > 0 ? "online"
+    : waiting && /CrashLoop|Err|Invalid/.test(waiting) ? "failing" : "starting";
+  const list = s => (s || "").split(",").filter(Boolean);
+  return {
+    name: sts.metadata.name, state, ...spec, hosts: (svc?.metadata?.annotations?.["mc-router.itzg.me/externalServerName"] || "").split(",").filter(Boolean),
+    whitelist: list(cm?.data?.whitelist), ops: list(cm?.data?.ops), restarts, reason: waiting || null,
+    started: cs?.state?.running?.startedAt || null, createdBy: sts.metadata.annotations?.["tower.sachaguerin.fr/created-by"] || null, created: sts.metadata.creationTimestamp,
+  };
+}
+let mcPassword = null;
+async function mcRcon(name, commands) {
+  if (!mcPassword) mcPassword = Buffer.from(k8sOk(await k8s("GET", `/api/v1/namespaces/${MC_NS}/secrets/minecraft`)).data["rcon-password"], "base64").toString();
+  return rcon(`${name}.${MC_NS}.svc`, mcPassword, commands);
+}
+
 /* ---------- Kubernetes client ---------- */
 let agent;
 function k8s(method, path, body, contentType = "application/json") {
@@ -375,7 +559,7 @@ function k8s(method, path, body, contentType = "application/json") {
       timeout: 15000,
     }, res => {
       let buf = ""; res.setEncoding("utf8"); res.on("data", c => buf += c);
-      res.on("end", () => { let json = null; try { json = buf ? JSON.parse(buf) : null; } catch { json = { message: buf.slice(0, 300) }; } resolve({ status: res.statusCode, json }); });
+      res.on("end", () => { let json = null; try { json = buf ? JSON.parse(buf) : null; } catch { json = { message: buf.slice(0, 300) }; } resolve({ status: res.statusCode, json, text: buf }); });
     });
     req.on("timeout", () => req.destroy(new Error("kubernetes API timeout")));
     req.on("error", reject);
@@ -669,6 +853,107 @@ async function route(req, res) {
       audit(who, "delete", target); return send(res, 200, {});
     }
   }
+  // Minecraft: GET list · POST create · /<name>/{start,stop,restart,players,command,logs} · PATCH edit · DELETE (?world=delete)
+  if (parts[0] === "minecraft") {
+    const base = `/api/v1/namespaces/${MC_NS}`, stsPath = n => `/apis/apps/v1/namespaces/${MC_NS}/statefulsets/${n}`;
+    const sel = `?labelSelector=${encodeURIComponent(`${MC_KIND}=minecraft`)}`;
+    if (m === "GET" && parts.length === 1) {
+      const items = r => r.status < 300 ? r.json.items : [];
+      const [sts, svcs, pods, cms] = await Promise.all([k8s("GET", `/apis/apps/v1/namespaces/${MC_NS}/statefulsets${sel}`), k8s("GET", `${base}/services${sel}`),
+        k8s("GET", `${base}/pods${sel}`), k8s("GET", `${base}/configmaps${sel}`)].map(p => p.then(items)));
+      const by = (l, f) => Object.fromEntries(l.map(o => [f(o), o]));
+      const S = by(svcs, o => o.metadata.name), P = by(pods, o => o.metadata.labels.app), C = by(cms, o => o.metadata.name);
+      const servers = sts.map(s => mcView(s, S[s.metadata.name], P[s.metadata.name], C[`${s.metadata.name}-players`]));
+      // who is playing: one quick RCON "list" per online server (a slow or failing one only hides its count)
+      await Promise.all(servers.filter(s => s.state === "online").map(s => mcRcon(s.name, ["list"]).then(([r]) => { s.players = parseList(r); }).catch(() => {})));
+      return send(res, 200, { servers: servers.sort((a, b) => a.name.localeCompare(b.name)), domains: MC_DOMAINS, java: MC_JAVA });
+    }
+    if (m === "POST" && parts.length === 1) {
+      const w = buildMinecraft(await readBody(req), who.user);
+      if (w.error) return send(res, 400, { error: w.error });
+      if ((await k8s("GET", stsPath(w.name))).status === 200) return send(res, 409, { error: `A server named ${w.name} already exists` });
+      // PVC kept on purpose when a server is deleted without its world: reuse it (same name = same world)
+      const pvc = await k8s("POST", `${base}/persistentvolumeclaims`, w.pvc); if (pvc.status !== 409) k8sOk(pvc);
+      for (const [kind, obj] of [["configmaps", w.configmap], ["services", w.service]]) { const r = await k8s("POST", `${base}/${kind}`, obj); if (r.status !== 409) k8sOk(r); }
+      k8sOk(await k8s("POST", `/apis/apps/v1/namespaces/${MC_NS}/statefulsets`, w.statefulset));
+      audit(who, "create", `Minecraft ${w.name}`, { pack: `${w.spec.source}:${w.spec.slug}${w.spec.version ? `@${w.spec.version}` : ""}`, reusedWorld: pvc.status === 409 });
+      return send(res, 201, { name: w.name, hosts: mcHosts(w.name), reusedWorld: pvc.status === 409 });
+    }
+    if (parts.length >= 2) {
+      const name = seg(parts[1]), action = parts[2], target = `Minecraft ${name}`;
+      const sts = k8sOk(await k8s("GET", stsPath(name)));
+      if ((sts.metadata.labels || {})[MC_KIND] !== "minecraft") return send(res, 404, { error: "Not a Tower Minecraft server" });
+      let spec = {}; try { spec = JSON.parse(sts.metadata.annotations?.[MC_SPEC] || "{}"); } catch {}
+      const patchSts = body => k8s("PATCH", stsPath(name), body, "application/merge-patch+json").then(k8sOk);
+      const patchSvc = body => k8s("PATCH", `${base}/services/${name}`, body, "application/merge-patch+json").then(k8sOk);
+      if (m === "POST" && action === "start") {
+        await patchSvc({ metadata: { annotations: { "mc-router.itzg.me/autoScaleUp": null } } }); await patchSts({ spec: { replicas: 1 } });
+        audit(who, "start", target, { to: 1 }); return send(res, 200, {});
+      }
+      if (m === "POST" && action === "stop") {
+        // stopped = asleep and NOT woken by a join (mc-router reads the annotation)
+        await patchSvc({ metadata: { annotations: { "mc-router.itzg.me/autoScaleUp": "false" } } }); await patchSts({ spec: { replicas: 0 } });
+        audit(who, "stop", target, { from: sts.spec.replicas ?? 1 }); return send(res, 200, {});
+      }
+      if (m === "POST" && action === "restart") {
+        if (!sts.spec.replicas) return send(res, 400, { error: "The server is not running" });
+        await patchSts({ spec: { template: { metadata: { annotations: { "kubectl.kubernetes.io/restartedAt": new Date().toISOString() } } } } });
+        audit(who, "restart", target); return send(res, 200, {});
+      }
+      // whitelist and ops: saved in the ConfigMap (applied at every start) and pushed live over RCON when the server is up
+      if (m === "PUT" && action === "players") {
+        const b = await readBody(req), w0 = parsePlayers(b.whitelist, "Whitelist"), ops = parsePlayers(b.ops, "Ops");
+        if (w0.error || ops.error) return send(res, 400, w0.error ? w0 : ops);
+        const white = parsePlayers([...w0, ...ops]);   // ops can always join
+        if (!white.length) return send(res, 400, { error: "Whitelist: keep at least one player" });
+        const cm = k8sOk(await k8s("GET", `${base}/configmaps/${name}-players`)), lower = l => new Set(l.map(x => x.toLowerCase()));
+        const was = { whitelist: (cm.data?.whitelist || "").split(",").filter(Boolean), ops: (cm.data?.ops || "").split(",").filter(Boolean) };
+        k8sOk(await k8s("PATCH", `${base}/configmaps/${name}-players`, { data: { whitelist: white.join(","), ops: ops.join(",") } }, "application/merge-patch+json"));
+        const diff = (a, b) => { const B = lower(b); return a.filter(x => !B.has(x.toLowerCase())); };
+        const cmds = [...diff(white, was.whitelist).map(p => `whitelist add ${p}`), ...diff(was.whitelist, white).map(p => `whitelist remove ${p}`),
+          ...diff(ops, was.ops).map(p => `op ${p}`), ...diff(was.ops, ops).map(p => `deop ${p}`)];
+        let live = false, results = [];
+        if (cmds.length && (sts.status?.readyReplicas ?? 0) > 0) { try { results = await mcRcon(name, cmds); live = true; } catch (e) { results = [e.message]; } }
+        audit(who, "players", target, { whitelist: white.length, ops: ops.length, live });
+        return send(res, 200, { whitelist: white, ops, live, results });
+      }
+      if (m === "POST" && action === "command") {
+        const cmd = String((await readBody(req)).command || "").trim().replace(/^\//, "");
+        if (!cmd || cmd.length > 300 || /[\r\n\0]/.test(cmd)) return send(res, 400, { error: "One command, at most 300 characters" });
+        if ((sts.status?.readyReplicas ?? 0) < 1) return send(res, 409, { error: "The server is not online" });
+        const [out] = await mcRcon(name, [cmd]);
+        audit(who, "mc-command", target, { command: cmd.slice(0, 120) });
+        return send(res, 200, { output: out });
+      }
+      if (m === "GET" && action === "logs") {
+        const r = await k8s("GET", `${base}/pods/${name}-0/log?container=mc&tailLines=${Math.min(2000, Number(url.searchParams.get("lines")) || 400)}`);
+        if (r.status === 404 || r.status === 400) return send(res, 200, { lines: [], note: "No running pod: the server is asleep or stopped" });
+        if (r.status >= 300) k8sOk(r);
+        return send(res, 200, { lines: r.text.split("\n").filter(Boolean).slice(-2000) });
+      }
+      // edit: version, memory, java, motd (restarts the server)
+      if (m === "PATCH" && !action) {
+        const b = await readBody(req);
+        const w = buildMinecraft({ name, source: spec.source, pack: spec.slug, whitelist: ["placeholder_x"], disk: spec.disk ?? 30,
+          version: b.version ?? spec.version, memory: b.memory ?? spec.memory, java: b.java ?? spec.java, motd: b.motd ?? spec.motd }, who.user);
+        if (w.error) return send(res, 400, { error: w.error });
+        const idx = (sts.spec.template.spec.containers || []).findIndex(c => c.name === "mc");
+        if (idx < 0) return send(res, 409, { error: "The mc container is missing" });
+        k8sOk(await k8s("PATCH", stsPath(name), [
+          { op: "replace", path: `/spec/template/spec/containers/${idx}`, value: mcContainer(name, w.spec) },
+          { op: "replace", path: `/metadata/annotations/${MC_SPEC.replace("/", "~1")}`, value: JSON.stringify(w.spec) }], "application/json-patch+json"));
+        audit(who, "mc-edit", target, { version: w.spec.version || "latest", memory: w.spec.memory, java: w.spec.java });
+        return send(res, 200, { spec: w.spec });
+      }
+      if (m === "DELETE" && !action) {
+        const world = url.searchParams.get("world") === "delete";
+        k8sOk(await k8s("DELETE", stsPath(name)));
+        for (const p of [`${base}/services/${name}`, `${base}/configmaps/${name}-players`, ...(world ? [`${base}/persistentvolumeclaims/${name}-data`] : [])]) await k8s("DELETE", p);
+        audit(who, "delete", target, { world: world ? "deleted" : "kept" });
+        return send(res, 200, { world: world ? "deleted" : "kept" });
+      }
+    }
+  }
   // GET /api/tower/pods/<ns>/<name>: everything the pod detail shows
   if (parts[0] === "pods" && parts.length >= 3 && m !== "DELETE") {
     const [, ns, name, action] = parts; seg(ns); seg(name);
@@ -720,4 +1005,4 @@ if (require.main === module) {
     if (!res.headersSent) send(res, e.status || 500, { error: e.message });
   })).listen(8081, "127.0.0.1", () => console.log(JSON.stringify({ "log.level": "info", message: "tower api listening on 127.0.0.1:8081" })));
 }
-module.exports = { vpnView, apnsJwt, apnsPayload, apnsDead, storageView, backingOf, encryptPush, vapidAuth, newVapid, validSubscription, alertMessage, actionMessage, moveBlockers, describePod, isRWO, hashPassword, checkPassword, signSession, verifySession, parseCookies, validateSignup, buildWorkload, summarize, safeEqual };
+module.exports = { parsePack, parsePlayers, buildMinecraft, mcContainer, rconPacket, rconParse, parseList, mcView, vpnView, apnsJwt, apnsPayload, apnsDead, storageView, backingOf, encryptPush, vapidAuth, newVapid, validSubscription, alertMessage, actionMessage, moveBlockers, describePod, isRWO, hashPassword, checkPassword, signSession, verifySession, parseCookies, validateSignup, buildWorkload, summarize, safeEqual };
