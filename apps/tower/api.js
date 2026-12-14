@@ -397,6 +397,8 @@ function parsePack(source, input, version = "") {
 // on top of the loader it installs. Stored on the NAS share next to the backups: <MC_PACK_DIR>/<name>.zip
 const MC_PACK_DIR = process.env.MC_PACK_DIR || "/nas/_packs";
 const MC_PACK_MAX = 4 * 1024 ** 3;
+// uploaded world saves: <MC_WORLD_DIR>/<name>.zip, swapped in by the "world-import" init container at the next start, then deleted
+const MC_WORLD_DIR = process.env.MC_WORLD_DIR || "/nas/_worlds", MC_WORLD_MAX = 16 * 1024 ** 3;
 const MC_LOADERS = { neoforge: ["NEOFORGE", "NEOFORGE_VERSION"], forge: ["FORGE", "FORGE_VERSION"], fabric: ["FABRIC", "FABRIC_LOADER_VERSION"], quilt: ["QUILT", "QUILT_LOADER_VERSION"] };
 const MC_VER_RE = /^\d+\.\d+(\.\d+)?$/, LOADER_VER_RE = /^[A-Za-z0-9.+_-]{1,40}$/;
 // central directory of a zip (zip64 too): [{ name, method, csize, usize, offset }]
@@ -489,13 +491,13 @@ async function inspectServerPack(file) {
 }
 // stream an upload to <dir>/<name>.zip (temp file, renamed once it checks out). Written chunk by chunk with an fdatasync
 // every 32 MB: NFS dirty pages count in the container's memory cgroup, and a fast upload to a slower NAS got the sidecar OOM-killed.
-async function saveUpload(req, name) {
-  await fs.promises.mkdir(MC_PACK_DIR, { recursive: true });
-  const tmp = `${MC_PACK_DIR}/.${name}.${crypto.randomBytes(4).toString("hex")}.part`, fh = await fs.promises.open(tmp, "w");
+async function saveUpload(req, name, dir = MC_PACK_DIR, max = MC_PACK_MAX) {
+  await fs.promises.mkdir(dir, { recursive: true });
+  const tmp = `${dir}/.${name}.${crypto.randomBytes(4).toString("hex")}.part`, fh = await fs.promises.open(tmp, "w");
   let n = 0, unsynced = 0;
   try {
     for await (const c of req) {
-      n += c.length; if (n > MC_PACK_MAX) { req.destroy(); throw Object.assign(new Error("Pack too large (4 GB max)"), { status: 413 }); }
+      n += c.length; if (n > max) { req.destroy(); throw Object.assign(new Error(`File too large (${max / 1024 ** 3} GB max)`), { status: 413 }); }
       await fh.write(c); unsynced += c.length;
       if (unsynced >= 32 * 1024 ** 2) { await fh.datasync(); unsynced = 0; }
     }
@@ -503,6 +505,36 @@ async function saveUpload(req, name) {
     await fh.datasync(); await fh.close();
     return { tmp, size: n };
   } catch (e) { await fh.close().catch(() => {}); await fs.promises.rm(tmp, { force: true }); throw e; }
+}
+// a world save zip: the shallowest folder holding level.dat (outside dimension folders) is the world
+async function inspectWorld(file) {
+  const fh = await fs.promises.open(file, "r");
+  try {
+    const { size } = await fh.stat(), entries = await zipEntries(fh, size);
+    const lv = entries.map(e => e.name).filter(n => /(^|\/)level\.dat$/.test(n) && !/(^|\/)(DIM-?\d+|dimensions)\//.test(n)).sort((a, b) => a.split("/").length - b.split("/").length)[0];
+    if (lv === undefined) throw Object.assign(new Error("No level.dat in this zip: zip the world folder itself (the one that contains level.dat)"), { status: 400 });
+    return { size, unpacked: entries.reduce((t, e) => t + e.usize, 0), files: entries.length, folder: lv.split("/").slice(0, -1).join("/") || "(zip root)" };
+  } finally { await fh.close(); }
+}
+// runs before the server at every start: if a world zip waits on the NAS, the current world becomes world.before-import
+// (the previous such backup is dropped) and the zip's world becomes /data/world; the zip is then deleted. A bad zip is
+// renamed .failed and the server starts with its current world.
+function worldImportInit(name, java) {
+  const script = `set -u
+z=/imports/${name}.zip
+[ -f "$z" ] || exit 0
+echo "world import: $z"
+t=/data/.world-import; rm -rf "$t"; mkdir -p "$t"
+if ! unzip -q -o "$z" -d "$t"; then echo "world import: unzip failed"; rm -rf "$t"; mv -f "$z" "$z.failed"; exit 0; fi
+lvl=$(find "$t" -name level.dat -not -path "*/DIM*" -not -path "*/dimensions/*" -printf '%d %h\\n' | sort -n | head -1 | cut -d' ' -f2-)
+if [ -z "$lvl" ]; then echo "world import: no level.dat"; rm -rf "$t"; mv -f "$z" "$z.failed"; exit 0; fi
+rm -rf /data/world.before-import
+[ -d /data/world ] && mv /data/world /data/world.before-import
+mv "$lvl" /data/world && rm -f /data/world/session.lock
+rm -rf "$t" "$z"
+echo "world import: done (previous world kept as /data/world.before-import)"`;
+  return { name: "world-import", image: `itzg/minecraft-server:java${java}`, command: ["bash", "-c", script],
+    volumeMounts: [{ name: "data", mountPath: "/data" }, { name: "backups", mountPath: "/imports", subPath: "_worlds" }] };
 }
 function parseServerPackSpec(f) {
   const loader = String(f.loader || "").toLowerCase(), mc = String(f.mc || "").trim(), loaderVersion = String(f.loaderVersion || "").trim();
@@ -585,7 +617,8 @@ function buildMinecraft(f, createdBy) {
         spec: {
           nodeSelector: { [HOST]: MC_NODE }, terminationGracePeriodSeconds: 120, enableServiceLinks: false,
           securityContext: { runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, fsGroupChangePolicy: "OnRootMismatch" },
-          initContainers: [{ name: "backup-dir", image: "busybox:1.37", command: ["mkdir", "-p", `/backups/${name}`], volumeMounts: [{ name: "backups", mountPath: "/backups" }] }],
+          initContainers: [{ name: "backup-dir", image: "busybox:1.37", command: ["mkdir", "-p", `/backups/${name}`, "/backups/_worlds"], volumeMounts: [{ name: "backups", mountPath: "/backups" }] },
+            worldImportInit(name, java)],
           containers: [mcContainer(name, spec), {
             // restic (deduplicated) every 30 min while someone plays, to the NAS; the nightly restic job copies it offsite
             name: "backup", image: "itzg/mc-backup:latest",
@@ -1015,6 +1048,7 @@ async function route(req, res) {
       const by = (l, f) => Object.fromEntries(l.map(o => [f(o), o]));
       const S = by(svcs, o => o.metadata.name), P = by(pods, o => o.metadata.labels.app), C = by(cms, o => o.metadata.name);
       const servers = sts.map(s => mcView(s, S[s.metadata.name], P[s.metadata.name], C[`${s.metadata.name}-players`]));
+      for (const s of servers) { s.worldImport = fs.existsSync(`${MC_WORLD_DIR}/${s.name}.zip`) ? "pending" : fs.existsSync(`${MC_WORLD_DIR}/${s.name}.zip.failed`) ? "failed" : null; }
       // who is playing: one quick RCON "list" per online server (a slow or failing one only hides its count)
       await Promise.all(servers.filter(s => s.state === "online").map(s => mcRcon(s.name, ["list"]).then(([r]) => { s.players = parseList(r); }).catch(() => {})));
       return send(res, 200, { servers: servers.sort((a, b) => a.name.localeCompare(b.name)), domains: MC_DOMAINS, java: MC_JAVA });
@@ -1033,6 +1067,27 @@ async function route(req, res) {
       fs.renameSync(tmp, `${MC_PACK_DIR}/${name}.zip`);
       audit(who, "mc-pack", `Minecraft ${name}`, { file, size, loader: info.loader || "?", mc: info.mc || "?", update });
       return send(res, 200, { name, file, ...info });
+    }
+    // world save upload (raw zip body) for an existing server: imported at its next start (restarted now if it runs)
+    if (m === "PUT" && parts[1] === "upload-world" && parts.length === 3) {
+      const name = parts[2]; if (!DNS_RE.test(name)) return send(res, 400, { error: "Invalid server name" });
+      const sts = k8sOk(await k8s("GET", stsPath(name)));
+      if ((sts.metadata.labels || {})[MC_KIND] !== "minecraft") return send(res, 404, { error: "Not a Tower Minecraft server" });
+      let spec = {}; try { spec = JSON.parse(sts.metadata.annotations?.[MC_SPEC] || "{}"); } catch {}
+      const file = String(req.headers["x-filename"] || "world.zip").replace(/[^A-Za-z0-9 ._+()-]/g, "").slice(0, 120);
+      const { tmp } = await saveUpload(req, name, MC_WORLD_DIR, MC_WORLD_MAX);
+      let info; try { info = await inspectWorld(tmp); } catch (e) { fs.rmSync(tmp, { force: true }); throw e; }
+      // unpacked next to the current world (kept as backup): it has to fit on the server disk
+      if (info.unpacked > (spec.disk || 30) * 1024 ** 3 * 0.45) { fs.rmSync(tmp, { force: true }); return send(res, 400, { error: `This world unpacks to ${(info.unpacked / 1024 ** 3).toFixed(1)} GB: too big for the ${spec.disk || 30} GB disk (the current world is kept as a backup next to it)` }); }
+      fs.renameSync(tmp, `${MC_WORLD_DIR}/${name}.zip`);
+      // servers created before world import existed get the init container now (that change restarts the pod by itself)
+      const inits = sts.spec.template.spec.initContainers || [], running = (sts.spec.replicas ?? 1) > 0;
+      if (!inits.some(c => c.name === "world-import"))
+        k8sOk(await k8s("PATCH", stsPath(name), [{ op: "add", path: "/spec/template/spec/initContainers/-", value: worldImportInit(name, spec.java || "21") }], "application/json-patch+json"));
+      else if (running)
+        k8sOk(await k8s("PATCH", stsPath(name), { spec: { template: { metadata: { annotations: { "kubectl.kubernetes.io/restartedAt": new Date().toISOString() } } } } }, "application/merge-patch+json"));
+      audit(who, "mc-world", `Minecraft ${name}`, { file, size: info.size, unpacked: info.unpacked });
+      return send(res, 200, { name, file, ...info, applied: running ? "restarting" : "next start" });
     }
     if (m === "POST" && parts.length === 1) {
       const w = buildMinecraft(await readBody(req), who.user);
@@ -1129,7 +1184,7 @@ async function route(req, res) {
         const world = url.searchParams.get("world") === "delete";
         k8sOk(await k8s("DELETE", stsPath(name)));
         for (const p of [`${base}/services/${name}`, `${base}/configmaps/${name}-players`, ...(world ? [`${base}/persistentvolumeclaims/${name}-data`] : [])]) await k8s("DELETE", p);
-        if (world) fs.rmSync(`${MC_PACK_DIR}/${name}.zip`, { force: true });   // kept with the world, so a re-create can reuse it
+        if (world) for (const f of [`${MC_PACK_DIR}/${name}.zip`, `${MC_WORLD_DIR}/${name}.zip`, `${MC_WORLD_DIR}/${name}.zip.failed`]) fs.rmSync(f, { force: true });   // kept with the world, so a re-create can reuse it
         audit(who, "delete", target, { world: world ? "deleted" : "kept" });
         return send(res, 200, { world: world ? "deleted" : "kept" });
       }
@@ -1198,11 +1253,13 @@ async function mcFirstBootWatch() {
 
 if (require.main === module) {
   // uploads cut by a restart leave .part files behind: nothing can still be writing them now
-  fs.readdir(MC_PACK_DIR, (err, l) => { for (const f of err ? [] : l) if (f.endsWith(".part")) fs.rm(`${MC_PACK_DIR}/${f}`, { force: true }, () => {}); });
+  for (const dir of [MC_PACK_DIR, MC_WORLD_DIR]) {
+    fs.mkdir(dir, { recursive: true }, () => fs.readdir(dir, (err, l) => { for (const f of err ? [] : l) if (f.endsWith(".part")) fs.rm(`${dir}/${f}`, { force: true }, () => {}); }));
+  }
   setInterval(() => mcFirstBootWatch().catch(e => console.error(JSON.stringify({ "log.level": "error", message: `minecraft first-boot watch: ${e.message}` }))), 60000);
   http.createServer((req, res) => route(req, res).catch(e => {
     if (!e.status || e.status >= 500) console.error(JSON.stringify({ "log.level": "error", message: `tower api: ${e.message}`, path: req.url }));
     if (!res.headersSent) send(res, e.status || 500, { error: e.message });
   })).listen(8081, "127.0.0.1", () => console.log(JSON.stringify({ "log.level": "info", message: "tower api listening on 127.0.0.1:8081" })));
 }
-module.exports = { parsePack, detectServerPack, inspectServerPack, parseServerPackSpec, javaFor, parsePlayers, buildMinecraft, mcContainer, rconPacket, rconParse, parseList, mcView, vpnView, apnsJwt, apnsPayload, apnsDead, storageView, backingOf, encryptPush, vapidAuth, newVapid, validSubscription, alertMessage, actionMessage, moveBlockers, describePod, isRWO, hashPassword, checkPassword, signSession, verifySession, parseCookies, validateSignup, buildWorkload, summarize, safeEqual };
+module.exports = { parsePack, inspectWorld, worldImportInit, detectServerPack, inspectServerPack, parseServerPackSpec, javaFor, parsePlayers, buildMinecraft, mcContainer, rconPacket, rconParse, parseList, mcView, vpnView, apnsJwt, apnsPayload, apnsDead, storageView, backingOf, encryptPush, vapidAuth, newVapid, validSubscription, alertMessage, actionMessage, moveBlockers, describePod, isRWO, hashPassword, checkPassword, signSession, verifySession, parseCookies, validateSignup, buildWorkload, summarize, safeEqual };

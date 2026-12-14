@@ -239,6 +239,26 @@ assert.strictEqual(A.mcView(sts(1, 0), {}, null, { data: { whitelist: "Steve,Ale
     assert.ok(A.buildMinecraft({ name: "ob", source: "serverpack", loader: "bukkit", mc: "1.21.1", whitelist: "Steve" }, "t").error);
     assert.ok(A.buildMinecraft({ name: "upload", source: "serverpack", loader: "fabric", mc: "1.21.1", whitelist: "Steve" }, "t").error);
     assert.deepStrictEqual(["1.21.1", "1.20.4", "1.16.5", "26.1"].map(A.javaFor), ["21", "17", "8", "25"]);
+    // world saves
+    let w = await A.inspectWorld(zf("w1.zip", { "My World/level.dat": "x", "My World/region/r.0.0.mca": "yy", "My World/DIM-1/level.dat": "z" }));
+    assert.deepStrictEqual([w.folder, w.files, w.unpacked], ["My World", 3, 4]);
+    w = await A.inspectWorld(zf("w2.zip", { "level.dat": "x", "region/r.0.0.mca": "y" })); assert.strictEqual(w.folder, "(zip root)");
+    await assert.rejects(A.inspectWorld(zf("w3.zip", { "mods/a.jar": "x" })), /No level\.dat/);
+    const sts = A.buildMinecraft({ name: "ob", source: "modrinth", pack: "cobblemon-fabric", whitelist: "Steve" }, "t").statefulset.spec.template.spec;
+    const wi = sts.initContainers.find(c => c.name === "world-import");
+    assert.ok(wi && wi.volumeMounts.some(v => v.mountPath === "/imports" && v.subPath === "_worlds" && !v.readOnly));
+    // run the import script for real on temp dirs (paths swapped)
+    const { execFileSync } = require("child_process"), root = path.join(dir, "srv"), data = path.join(root, "data"), imp = path.join(root, "imports");
+    fs.mkdirSync(path.join(data, "world"), { recursive: true }); fs.writeFileSync(path.join(data, "world", "old.txt"), "old"); fs.mkdirSync(imp);
+    fs.copyFileSync(path.join(dir, "w1.zip"), path.join(imp, "ob.zip"));
+    const script = wi.command[2].replaceAll("/data", data).replaceAll("/imports", imp);
+    const out = execFileSync("bash", ["-c", script]).toString();
+    assert.match(out, /world import: done/);
+    assert.ok(fs.existsSync(path.join(data, "world", "level.dat")) && fs.existsSync(path.join(data, "world", "DIM-1", "level.dat")));
+    assert.ok(fs.existsSync(path.join(data, "world.before-import", "old.txt")) && !fs.existsSync(path.join(imp, "ob.zip")) && !fs.existsSync(path.join(data, ".world-import")));
+    assert.strictEqual(execFileSync("bash", ["-c", script]).toString(), "", "no zip: nothing to do");
+    fs.copyFileSync(path.join(dir, "w3.zip"), path.join(imp, "ob.zip"));
+    assert.match(execFileSync("bash", ["-c", script]).toString(), /no level\.dat/); assert.ok(fs.existsSync(path.join(imp, "ob.zip.failed")) && fs.existsSync(path.join(data, "world", "level.dat")));
     fs.rmSync(dir, { recursive: true, force: true });
     console.log("serverpack tests OK");
   })().catch(e => { console.error(e); process.exit(1); });

@@ -168,6 +168,12 @@ anything pushed to master gets deployed. Comments in manifests are in French.
   (share subPath `_packs` mounted read-only): the image installs the loader and unpacks the zip (finds the base folder itself; on a new
   version it removes the previous pack's files listed in `/data/manifest.txt`). Deleting a server with its world deletes its zip.
   Use this when AUTO_CURSEFORGE fails (e.g. a mod whose CDN download returns 403, as `nep-1.21.1-0.8.2.jar` in Project OneBlock).
+- **World upload** (card › World, added 2026-12-15): `PUT /api/tower/minecraft/upload-world/<name>` (raw zip ≤ 16 GB, must contain
+  a level.dat; its unpacked size must fit in 45 % of the server disk) → NAS `_worlds/<name>.zip`. Init container `world-import`
+  (same itzg image, mounts share subPath `_worlds` RW) runs at every start: if the zip is there, current `/data/world` →
+  `/data/world.before-import` (previous one dropped), the shallowest folder with level.dat → `/data/world`, zip deleted; a bad zip
+  becomes `.failed` and the server starts unchanged. Running server → Tower restarts it; asleep/stopped → at next start. Servers
+  created before this get the init container added by the first world upload. Level name stays `world` (itzg `LEVEL` default).
 - Whitelist is always enforced (`ENFORCE_WHITELIST`, online mode). **The image resolves every name on PlayerDB and crash-loops on an unknown
   one**, so Tower checks names on playerdb.co first (and fixes their case). Players are applied live over RCON when the server is up
   (`whitelist add/remove`, `op/deop`) and synced from the ConfigMap at each start (`EXISTING_*_FILE=SYNCHRONIZE`).

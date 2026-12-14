@@ -429,6 +429,18 @@
   </form>
 </dialog>
 
+<dialog id="dlg-mcw" aria-labelledby="dlg-mcw-t">
+  <form method="dialog" id="mcw-form">
+    <h2 id="dlg-mcw-t">Upload a world</h2>
+    <label for="mcw-file">World save (.zip of the world folder, the one that contains level.dat)</label><input id="mcw-file" type="file" accept=".zip,application/zip">
+    <progress id="mcw-prog" max="1" value="0" hidden style="width:100%"></progress>
+    <div class="meta" id="mcw-info"></div>
+    <div class="meta">It <b>replaces the server's current world</b> at the next start (now if the server runs: it restarts). The current world is kept on the server disk as <code>world.before-import</code> (one copy), and in the NAS backups. Use a world from the same modpack and version.</div>
+    <div class="err" id="mcw-err" role="alert"></div>
+    <div class="btns"><button class="primary" id="mcw-go" value="ok" style="order:2">Upload &amp; import</button><button value="cancel" formnovalidate>Close</button></div>
+  </form>
+</dialog>
+
 <dialog id="dlg-mcp" aria-labelledby="dlg-mcp-t">
   <form method="dialog" id="mcp-form">
     <h2 id="dlg-mcp-t">Players</h2>
@@ -1401,12 +1413,14 @@ function renderMinecraft() {
     b("Console", "Logs and commands", () => openMcConsole(s));
     b("Players", "Whitelist and ops", () => openMcPlayers(s));
     b("Settings", "Version, memory, Java", () => openMcSettings(s));
+    b("World", "Upload a world save", () => openMcWorld(s));
     b("Delete", "Delete this server", () => deleteMc(s), "danger");
     return el("div", { className: "panel mc-card" },
       el("h3", {}, el("span", { textContent: s.name }), mcStatus(s)),
       el("div", { className: "sub", textContent: `${pack} · ${s.memory} GB · Java ${s.java}${s.createdBy ? ` · by ${s.createdBy}` : ""}` }),
       ...addrs, el("div", { className: "who", textContent: who }),
       el("div", { className: "meta", textContent: `Whitelist: ${s.whitelist.join(", ") || "–"}${s.ops.length ? ` · Ops: ${s.ops.join(", ")}` : ""}` }),
+      ...(s.worldImport ? [el("div", { className: s.worldImport === "failed" ? "err" : "meta", textContent: s.worldImport === "failed" ? "World import failed (bad zip): see the Console, then upload again" : "Uploaded world waiting: imported at the next start" })] : []),
       el("div", { className: "actions" }, ...btns));
   }));
 }
@@ -1418,25 +1432,28 @@ $("#mc-src").onchange = e => {
   if (!sp) { mcVerLabel(e.target.value, "#mc-ver-l"); $("#mc-pack").placeholder = e.target.value === "modrinth" ? "https://modrinth.com/modpack/cobblemon-fabric" : "https://www.curseforge.com/minecraft/modpacks/all-the-mods-10"; }
 };
 // server pack upload (raw zip, with progress): Tower stores it on the NAS and says which loader / versions it needs
-function uploadPack(px, name, mode) {
-  const f = $(`#${px}-file`).files[0], prog = $(`#${px}-prog`), info = $(`#${px}-spinfo`);
+function uploadFile(url, f, prog, info) {
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest();
-    x.open("PUT", `api/tower/minecraft/upload/${encodeURIComponent(name)}?mode=${mode}`);
+    x.open("PUT", url);
     x.setRequestHeader("X-Tower-Request", "1"); x.setRequestHeader("X-Filename", f.name.replace(/[^\x20-\x7e]/g, "_"));
     x.upload.onprogress = e => { if (e.lengthComputable) { prog.value = e.loaded / e.total; info.textContent = `Uploading… ${Math.round(e.loaded / e.total * 100)} % of ${fmtBytes(e.total)}`; } };
-    x.upload.onload = () => { info.textContent = "Checking the pack…"; };
+    x.upload.onload = () => { info.textContent = "Checking the file…"; };
     x.onload = () => { let j = {}; try { j = JSON.parse(x.responseText); } catch {} if (x.status === 401) location.href = "login"; x.status < 300 ? resolve(j) : reject(new Error(j.error || `error ${x.status}`)); };
     x.onerror = () => reject(new Error("Upload failed (network)"));
     prog.hidden = false; prog.value = 0; x.send(f);
-  }).then(d => {
+  }).finally(() => { prog.hidden = true; });
+}
+function uploadPack(px, name, mode) {
+  const f = $(`#${px}-file`).files[0], prog = $(`#${px}-prog`), info = $(`#${px}-spinfo`);
+  return uploadFile(`api/tower/minecraft/upload/${encodeURIComponent(name)}?mode=${mode}`, f, prog, info).then(d => {
     if (d.loader) $(`#${px}-loader`).value = d.loader;
     $(`#${px}-mcv`).value = d.mc || ""; $(`#${px}-lv`).value = d.loaderVersion || "";
     if (d.java) $(px === "mc" ? "#mc-java" : "#mce-java").value = d.java;
     const miss = [!d.loader && "loader", !d.mc && "Minecraft version"].filter(Boolean);
     info.textContent = `✓ ${d.file} · ${fmtBytes(d.size)} · ${d.mods} mod${d.mods === 1 ? "" : "s"}${miss.length ? ` · could not find the ${miss.join(" and ")}: fill it in below` : " · detected below, check it"}`;
     return d;
-  }).catch(e => { info.textContent = ""; $(`#${px}-file`).value = ""; throw e; }).finally(() => { prog.hidden = true; });
+  }).catch(e => { info.textContent = ""; $(`#${px}-file`).value = ""; throw e; });
 }
 $("#mc-file").onchange = async () => {
   if (!$("#mc-file").files[0]) return;
@@ -1507,6 +1524,22 @@ $("#mce-file").onchange = async () => {
   if (!$("#mce-file").files[0]) return;
   const go = $("#mce-go"); go.disabled = true; $("#mce-err").textContent = ""; state.mceUp = null;
   try { state.mceUp = await uploadPack("mce", state.mcEdit.name, "update"); } catch (e) { $("#mce-err").textContent = e.message; } finally { go.disabled = false; }
+};
+// world save upload
+function openMcWorld(s) {
+  state.mcEdit = s; $("#dlg-mcw-t").textContent = `Upload a world · ${s.name}`; $("#mcw-err").textContent = ""; $("#mcw-info").textContent = ""; $("#mcw-file").value = "";
+  $("#dlg-mcw").showModal();
+}
+$("#mcw-form").onsubmit = async ev => {
+  if (ev.submitter?.value !== "ok") return;
+  ev.preventDefault();
+  const f = $("#mcw-file").files[0]; if (!f) { $("#mcw-err").textContent = "Choose the world zip"; return; }
+  const go = $("#mcw-go"); go.disabled = true; $("#mcw-err").textContent = "";
+  try {
+    const d = await uploadFile(`api/tower/minecraft/upload-world/${encodeURIComponent(state.mcEdit.name)}`, f, $("#mcw-prog"), $("#mcw-info"));
+    toast(`World ${d.file} (${fmtBytes(d.unpacked)}) ${d.applied === "restarting" ? `uploaded: ${state.mcEdit.name} restarts to import it` : "uploaded: imported at the next start"}`);
+    $("#dlg-mcw").close(); setTimeout(loadMinecraft, 1500);
+  } catch (e) { $("#mcw-info").textContent = ""; $("#mcw-err").textContent = e.message; } finally { go.disabled = false; }
 };
 // delete: the world (PVC) is kept unless asked; NAS backups always stay
 function deleteMc(s) {
