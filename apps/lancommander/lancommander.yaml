@@ -37,7 +37,7 @@ spec:
       hostNetwork: true
       dnsPolicy: ClusterFirstWithHostNet
       nodeSelector:
-        kubernetes.io/hostname: talosnode1
+        kubernetes.io/hostname: talosmaster   # talosnode1 débranché (2026-12-11), = état live
       containers:
         - name: lancommander
           image: lancommander/lancommander:latest

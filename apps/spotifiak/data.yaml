@@ -32,7 +32,7 @@ spec:
       labels: { app: spotifiak-postgres }
     spec:
       nodeSelector:
-        kubernetes.io/hostname: talosnode1
+        kubernetes.io/hostname: talos-wvd-ehu   # talosnode1 débranché (2026-12-11), = état live
       automountServiceAccountToken: false
       securityContext:
         # uid de l'utilisateur postgres dans l'image officielle (Debian)
