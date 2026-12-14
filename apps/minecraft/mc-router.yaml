@@ -67,8 +67,8 @@ spec:
             - --auto-scale-up
             - --auto-scale-down
             - --auto-scale-down-after=15m
-            - --auto-scale-asleep-motd=§7💤 Server asleep §8· §fjoin to wake it up
-            - --auto-scale-wake-kick-message=⏳ The server is waking up. Modpacks take a few minutes: try again soon.
+            - "--auto-scale-asleep-motd=§7💤 Server asleep §8· §fjoin to wake it up"
+            - "--auto-scale-wake-kick-message=⏳ The server is waking up. Modpacks take a few minutes: try again soon."
           ports:
             - { name: minecraft, containerPort: 25565, protocol: TCP }
           resources:
