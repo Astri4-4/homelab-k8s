@@ -901,8 +901,11 @@ async function route(req, res) {
       if ((await k8s("GET", stsPath(w.name))).status === 200) return send(res, 409, { error: `A server named ${w.name} already exists` });
       // PVC kept on purpose when a server is deleted without its world: reuse it (same name = same world)
       const pvc = await k8s("POST", `${base}/persistentvolumeclaims`, w.pvc); if (pvc.status !== 409) k8sOk(pvc);
-      for (const [kind, obj] of [["configmaps", w.configmap], ["services", w.service]]) { const r = await k8s("POST", `${base}/${kind}`, obj); if (r.status !== 409) k8sOk(r); }
+      { const r = await k8s("POST", `${base}/configmaps`, w.configmap); if (r.status !== 409) k8sOk(r); }
+      // StatefulSet BEFORE the Service: mc-router attaches its scaler when it first sees the Service,
+      // and silently routes without one (no wake-up on join) if the StatefulSet does not exist yet
       k8sOk(await k8s("POST", `/apis/apps/v1/namespaces/${MC_NS}/statefulsets`, w.statefulset));
+      { const r = await k8s("POST", `${base}/services`, w.service); if (r.status !== 409) k8sOk(r); }
       audit(who, "create", `Minecraft ${w.name}`, { pack: `${w.spec.source}:${w.spec.slug}${w.spec.version ? `@${w.spec.version}` : ""}`, reusedWorld: pvc.status === 409 });
       return send(res, 201, { name: w.name, hosts: mcHosts(w.name), reusedWorld: pvc.status === 409 });
     }
@@ -959,7 +962,8 @@ async function route(req, res) {
         const r = await k8s("GET", `${base}/pods/${name}-0/log?container=mc&tailLines=${Math.min(2000, Number(url.searchParams.get("lines")) || 400)}`);
         if (r.status === 404 || r.status === 400) return send(res, 200, { lines: [], note: "No running pod: the server is asleep or stopped" });
         if (r.status >= 300) k8sOk(r);
-        return send(res, 200, { lines: r.text.split("\n").filter(Boolean).slice(-2000) });
+        // Tower's own player-count polling opens an RCON client every refresh: hide those lines
+        return send(res, 200, { lines: r.text.split("\n").filter(l => l && !/\[RCON (Listener|Client)[^\]]*\/INFO\]: Thread RCON Client/.test(l)).slice(-2000) });
       }
       // edit: version, memory, java, motd (restarts the server)
       if (m === "PATCH" && !action) {
