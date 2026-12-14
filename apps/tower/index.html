@@ -1434,7 +1434,7 @@ function uploadPack(px, name, mode) {
     $(`#${px}-mcv`).value = d.mc || ""; $(`#${px}-lv`).value = d.loaderVersion || "";
     if (d.java) $(px === "mc" ? "#mc-java" : "#mce-java").value = d.java;
     const miss = [!d.loader && "loader", !d.mc && "Minecraft version"].filter(Boolean);
-    info.textContent = `✓ ${d.file} · ${fmtBytes(d.size)} · ${d.mods} mods${miss.length ? ` · could not find the ${miss.join(" and ")}: fill it in below` : " · detected below, check it"}`;
+    info.textContent = `✓ ${d.file} · ${fmtBytes(d.size)} · ${d.mods} mod${d.mods === 1 ? "" : "s"}${miss.length ? ` · could not find the ${miss.join(" and ")}: fill it in below` : " · detected below, check it"}`;
     return d;
   }).catch(e => { info.textContent = ""; $(`#${px}-file`).value = ""; throw e; }).finally(() => { prog.hidden = true; });
 }
