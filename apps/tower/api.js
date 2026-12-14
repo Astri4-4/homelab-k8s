@@ -3,7 +3,7 @@
 // et actions sur les workloads Kubernetes (redémarrer, arrêter, démarrer, scaler, créer, supprimer).
 // Aucune dépendance : Node standard. Tourne en sidecar de nginx (127.0.0.1:8081), qui fait l'auth_request.
 // Comptes, clé de session et code d'invitation sont stockés dans le Secret "tower-users" (créé au premier démarrage).
-const http = require("http"), https = require("https"), http2 = require("http2"), crypto = require("crypto"), fs = require("fs"), net = require("net");
+const http = require("http"), https = require("https"), http2 = require("http2"), crypto = require("crypto"), fs = require("fs"), net = require("net"), zlib = require("zlib");
 
 const NS = process.env.POD_NAMESPACE || "logging";
 const STORE = "tower-users";
@@ -393,6 +393,122 @@ function parsePack(source, input, version = "") {
   }
   return bad("Source: curseforge or modrinth");
 }
+// ---- Server packs: a zip the user uploads (CurseForge "Server Pack" & co), unpacked by the image as a GENERIC_PACK
+// on top of the loader it installs. Stored on the NAS share next to the backups: <MC_PACK_DIR>/<name>.zip
+const MC_PACK_DIR = process.env.MC_PACK_DIR || "/nas/_packs";
+const MC_PACK_MAX = 4 * 1024 ** 3;
+const MC_LOADERS = { neoforge: ["NEOFORGE", "NEOFORGE_VERSION"], forge: ["FORGE", "FORGE_VERSION"], fabric: ["FABRIC", "FABRIC_LOADER_VERSION"], quilt: ["QUILT", "QUILT_LOADER_VERSION"] };
+const MC_VER_RE = /^\d+\.\d+(\.\d+)?$/, LOADER_VER_RE = /^[A-Za-z0-9.+_-]{1,40}$/;
+// central directory of a zip (zip64 too): [{ name, method, csize, usize, offset }]
+async function zipEntries(fh, size) {
+  const tail = Math.min(size, 65557), b = Buffer.alloc(tail);
+  await fh.read(b, 0, tail, size - tail);
+  const e = b.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  if (e < 0) throw Object.assign(new Error("Not a zip file"), { status: 400 });
+  let count = b.readUInt16LE(e + 10), cdSize = b.readUInt32LE(e + 12), cdOff = b.readUInt32LE(e + 16);
+  if (count === 0xffff || cdOff === 0xffffffff) {   // zip64: the locator sits just before the classic record
+    const loc = e - 20; if (loc < 0 || b.readUInt32LE(loc) !== 0x07064b50) throw Object.assign(new Error("Broken zip64 file"), { status: 400 });
+    const r = Buffer.alloc(56); await fh.read(r, 0, 56, Number(b.readBigUInt64LE(loc + 8)));
+    count = Number(r.readBigUInt64LE(32)); cdSize = Number(r.readBigUInt64LE(40)); cdOff = Number(r.readBigUInt64LE(48));
+  }
+  if (cdSize > 256 * 1024 ** 2) throw Object.assign(new Error("Zip directory too large"), { status: 400 });
+  const cd = Buffer.alloc(cdSize); await fh.read(cd, 0, cdSize, cdOff);
+  const out = [];
+  for (let i = 0, p = 0; i < count && p + 46 <= cd.length; i++) {
+    if (cd.readUInt32LE(p) !== 0x02014b50) break;
+    const n = cd.readUInt16LE(p + 28), x = cd.readUInt16LE(p + 30), c = cd.readUInt16LE(p + 32);
+    let csize = cd.readUInt32LE(p + 20), usize = cd.readUInt32LE(p + 24), offset = cd.readUInt32LE(p + 42);
+    for (let q = p + 46 + n, end = q + x; q + 4 <= end;) {   // zip64 extra field
+      const id = cd.readUInt16LE(q), len = cd.readUInt16LE(q + 2); let r = q + 4;
+      if (id === 1) { if (usize === 0xffffffff) { usize = Number(cd.readBigUInt64LE(r)); r += 8; } if (csize === 0xffffffff) { csize = Number(cd.readBigUInt64LE(r)); r += 8; } if (offset === 0xffffffff) offset = Number(cd.readBigUInt64LE(r)); }
+      q += 4 + len;
+    }
+    out.push({ name: cd.toString("utf8", p + 46, p + 46 + n).replace(/\\/g, "/"), method: cd.readUInt16LE(p + 10), csize, usize, offset });
+    p += 46 + n + x + c;
+  }
+  return out;
+}
+async function zipText(fh, e) {
+  const h = Buffer.alloc(30); await fh.read(h, 0, 30, e.offset);
+  const data = Buffer.alloc(e.csize); await fh.read(data, 0, e.csize, e.offset + 30 + h.readUInt16LE(26) + h.readUInt16LE(28));
+  return (e.method === 8 ? zlib.inflateRawSync(data) : data).toString("utf8");
+}
+// NeoForge 21.1.77 -> MC 1.21.1 ; 20.4.x -> 1.20.4 ; 21.0.x -> 1.21 ; 26.1.0.x -> 26.1
+const mcOfNeoforge = v => { const [a, b] = v.split(".").map(Number); return a >= 26 ? `${a}.${b}` : `1.${a}${b ? `.${b}` : ""}`; };
+const javaFor = mc => { const [a, b, c = 0] = mc.split(".").map(Number); if (a >= 26) return "25"; const n = b * 100 + c; return n >= 2005 ? "21" : n >= 1800 ? "17" : n >= 1700 ? "17" : "8"; };
+// what the pack needs: { loader, mc, loaderVersion } from its manifest/variables/scripts/jar names (each field: first source that knows it)
+function detectServerPack(names, texts) {
+  const d = {}, set = (k, v) => { if (v && !d[k]) d[k] = String(v).trim(); };
+  const loaderOf = s => /neo ?forge/i.test(s) ? "neoforge" : /quilt/i.test(s) ? "quilt" : /fabric/i.test(s) ? "fabric" : /forge/i.test(s) ? "forge" : null;
+  const base = n => n.split("/").pop().toLowerCase(), t = Object.fromEntries(Object.entries(texts).map(([k, v]) => [base(k), v]));
+  if (t["manifest.json"]) try {
+    const m = JSON.parse(t["manifest.json"]), l = (m.minecraft?.modLoaders || []).find(x => x.primary) || m.minecraft?.modLoaders?.[0];
+    set("mc", m.minecraft?.version); if (l?.id) { const [ld, ...v] = l.id.split("-"); set("loader", loaderOf(ld)); set("loaderVersion", v.join("-")); }
+  } catch {}
+  for (const k of ["variables.txt", "server-setup-config.yaml", "settings.cfg", "server.properties.txt"]) {
+    const s = t[k]; if (!s) continue;
+    set("mc", s.match(/^\s*(?:MINECRAFT_VERSION|MC_VERSION|mcVersion)\s*[=:]\s*["']?(\d+\.\d+(?:\.\d+)?)/im)?.[1]);
+    set("loader", loaderOf(s.match(/^\s*(?:MODLOADER|LOADER|loaderType|modloader)\s*[=:]\s*["']?([A-Za-z]+)/im)?.[1] || ""));
+    set("loaderVersion", s.match(/^\s*(?:MODLOADER_VERSION|LOADER_VERSION|loaderVersion|NEOFORGE_VERSION|FORGE_VERSION|FABRIC_LOADER_VERSION)\s*[=:]\s*["']?([A-Za-z0-9.+_-]+)/im)?.[1]);
+  }
+  for (const n of names.map(x => x.toLowerCase())) {
+    let m;
+    if ((m = n.match(/(?:^|\/)neoforge-(\d+\.\d+\.\d+[a-z0-9.+-]*?)-(?:installer|universal|server)\.jar$/) || n.match(/libraries\/net\/neoforged\/neoforge\/([^/]+)\//))) { set("loader", "neoforge"); set("loaderVersion", m[1]); }
+    else if ((m = n.match(/(?:^|\/)forge-(\d+\.\d+(?:\.\d+)?)-([\d.]+)(?:-[a-z0-9.]+)?-(?:installer|universal|shim|server)\.jar$/) || n.match(/libraries\/net\/minecraftforge\/forge\/(\d+\.\d+(?:\.\d+)?)-([\d.]+)\//))) { set("loader", "forge"); set("mc", m[1]); set("loaderVersion", m[2]); }
+    else if ((m = n.match(/fabric-server-mc\.(\d+\.\d+(?:\.\d+)?)-loader\.([\d.]+)-launcher/))) { set("loader", "fabric"); set("mc", m[1]); set("loaderVersion", m[2]); }
+    else if ((m = n.match(/libraries\/net\/fabricmc\/fabric-loader\/([^/]+)\//))) { set("loader", "fabric"); set("loaderVersion", m[1]); }
+    else if ((m = n.match(/libraries\/org\/quiltmc\/quilt-loader\/([^/]+)\//))) { set("loader", "quilt"); set("loaderVersion", m[1]); }
+    else if ((m = n.match(/libraries\/net\/fabricmc\/intermediary\/(\d+\.\d+(?:\.\d+)?)\//))) set("mc", m[1]);
+  }
+  for (const s of Object.values(texts)) {   // start scripts: NEOFORGE_VERSION=21.1.77, "neoforge-21.1.77-installer.jar"…
+    let m;
+    if ((m = s.match(/NEOFORGE_VERSION\s*=\s*["']?([0-9][A-Za-z0-9.+_-]*)/) || s.match(/neoforge-(\d+\.\d+\.\d+[A-Za-z0-9.+-]*?)-installer/))) { set("loader", "neoforge"); set("loaderVersion", m[1]); }
+    if ((m = s.match(/(?:^|[^A-Z_])FORGE_VERSION\s*=\s*["']?([0-9][A-Za-z0-9.+_-]*)/m))) { set("loader", "forge"); set("loaderVersion", m[1]); }
+    if ((m = s.match(/forge-(\d+\.\d+(?:\.\d+)?)-([\d.]+)-installer/))) { set("loader", "forge"); set("mc", m[1]); set("loaderVersion", m[2]); }
+    if ((m = s.match(/FABRIC_LOADER_VERSION\s*=\s*["']?([0-9][A-Za-z0-9.+_-]*)/))) { set("loader", "fabric"); set("loaderVersion", m[1]); }
+    if ((m = s.match(/(?:MINECRAFT_VERSION|MC_VERSION)\s*=\s*["']?(\d+\.\d+(?:\.\d+)?)/))) set("mc", m[1]);
+  }
+  if (!d.mc && d.loader === "neoforge" && /^\d+\.\d+\./.test(d.loaderVersion || "")) d.mc = mcOfNeoforge(d.loaderVersion);
+  if (d.mc && !MC_VER_RE.test(d.mc)) delete d.mc;
+  if (d.loaderVersion && !LOADER_VER_RE.test(d.loaderVersion)) delete d.loaderVersion;
+  const mods = names.filter(n => /(^|\/)mods\/[^/]+\.jar$/i.test(n)).length;
+  return { ...d, ...(d.mc ? { java: javaFor(d.mc) } : {}), mods };
+}
+async function inspectServerPack(file) {
+  const fh = await fs.promises.open(file, "r");
+  try {
+    const { size } = await fh.stat(), entries = await zipEntries(fh, size);
+    const depth = n => n.split("/").filter(Boolean).length;
+    const want = entries.filter(e => !e.name.endsWith("/") && e.usize < 256 * 1024 && depth(e.name) <= 3 && !/(^|\/)(mods|config|kubejs|defaultconfigs|libraries)\//i.test(e.name)
+      && /(^|\/)(manifest\.json|variables\.txt|server-setup-config\.yaml|[^/]*\.(sh|bat|cmd|ps1))$/i.test(e.name)).slice(0, 40);
+    const texts = {}; for (const e of want) { try { texts[e.name] = await zipText(fh, e); } catch {} }
+    const d = detectServerPack(entries.map(e => e.name), texts);
+    if (!d.mods) throw Object.assign(new Error("This zip has no mods/ folder: is it a server pack?"), { status: 400 });
+    return { ...d, size };
+  } finally { await fh.close(); }
+}
+// stream an upload to <dir>/<name>.zip (temp file, renamed once it checks out)
+function saveUpload(req, name) {
+  return new Promise((resolve, reject) => {
+    fs.mkdirSync(MC_PACK_DIR, { recursive: true });
+    const tmp = `${MC_PACK_DIR}/.${name}.${crypto.randomBytes(4).toString("hex")}.part`, out = fs.createWriteStream(tmp);
+    let n = 0, failed = false;
+    const fail = e => { if (failed) return; failed = true; out.destroy(); fs.rm(tmp, { force: true }, () => {}); reject(e); };
+    req.on("data", c => { n += c.length; if (n > MC_PACK_MAX) { fail(Object.assign(new Error("Pack too large (4 GB max)"), { status: 413 })); req.destroy(); } });
+    req.on("aborted", () => fail(Object.assign(new Error("Upload interrupted"), { status: 400 })));
+    out.on("error", e => fail(e));
+    req.pipe(out);
+    out.on("finish", () => { if (!failed) resolve({ tmp, size: n }); });
+  });
+}
+function parseServerPackSpec(f) {
+  const loader = String(f.loader || "").toLowerCase(), mc = String(f.mc || "").trim(), loaderVersion = String(f.loaderVersion || "").trim();
+  if (!MC_LOADERS[loader]) return bad("Loader: NeoForge, Forge, Fabric or Quilt");
+  if (!MC_VER_RE.test(mc)) return bad("Minecraft version: e.g. 1.21.1");
+  if (loaderVersion && !LOADER_VER_RE.test(loaderVersion)) return bad("Loader version: e.g. 21.1.77, or empty for the latest");
+  const slug = String(f.pack || "server pack").replace(/\.zip$/i, "").replace(/[^A-Za-z0-9 ._+()-]/g, "").trim().slice(0, 80) || "server pack";
+  return { slug, version: "", loader, mc, loaderVersion };
+}
 // "Steve, alex\nNotch" -> ["Steve","alex","Notch"] (deduplicated case-insensitively, original case kept)
 function parsePlayers(v, label = "Players") {
   const list = (Array.isArray(v) ? v : String(v || "").split(/[\s,;]+/)).map(x => String(x).trim()).filter(Boolean);
@@ -416,7 +532,11 @@ function mcContainer(name, spec) {
     ["ALLOW_FLIGHT", "TRUE"], ["MAX_TICK_TIME", "-1"], ["SNOOPER_ENABLED", "false"], ["STOP_DURATION", "90"],
     ["MOTD", spec.motd || `${name} · ${spec.slug}`]];
   if (spec.source === "curseforge") { env.push(["TYPE", "AUTO_CURSEFORGE"], ["CF_SLUG", spec.slug]); if (spec.version) env.push(/^\d+$/.test(spec.version) ? ["CF_FILE_ID", spec.version] : ["CF_FILENAME_MATCHER", spec.version]); }
-  else { env.push(["TYPE", "MODRINTH"], ["MODRINTH_MODPACK", spec.slug]); if (spec.version) env.push(["MODRINTH_VERSION", spec.version]); }
+  else if (spec.source === "modrinth") { env.push(["TYPE", "MODRINTH"], ["MODRINTH_MODPACK", spec.slug]); if (spec.version) env.push(["MODRINTH_VERSION", spec.version]); }
+  else {   // serverpack: the image installs the loader, then unpacks the uploaded zip over /data (files of the previous pack version removed)
+    const [type, verVar] = MC_LOADERS[spec.loader];
+    env.push(["TYPE", type], ["VERSION", spec.mc], ["GENERIC_PACK", `/packs/${name}.zip`]); if (spec.loaderVersion) env.push([verVar, spec.loaderVersion]);
+  }
   const ref = (cm, key) => ({ valueFrom: cm ? { configMapKeyRef: { name: `${name}-players`, key } } : { secretKeyRef: { name: "minecraft", key } } });
   const heapMi = spec.memory * 1024;
   return {
@@ -428,16 +548,16 @@ function mcContainer(name, spec) {
     // the first start downloads the whole pack: allow up to 40 minutes before calling it failed
     startupProbe: { exec: { command: ["mc-health"] }, periodSeconds: 10, failureThreshold: 240 },
     readinessProbe: { exec: { command: ["mc-health"] }, periodSeconds: 15, failureThreshold: 4 },
-    volumeMounts: [{ name: "data", mountPath: "/data" }],
+    volumeMounts: [{ name: "data", mountPath: "/data" }, ...(spec.source === "serverpack" ? [{ name: "backups", mountPath: "/packs", subPath: "_packs", readOnly: true }] : [])],
   };
 }
 function buildMinecraft(f, createdBy) {
   const name = String(f.name || "").trim().toLowerCase();
   if (!DNS_RE.test(name) || name.length > 30) return bad("Name: lowercase letters, digits and -, at most 30 characters (it becomes the address)");
-  if (["mc-router", "minecraft"].includes(name)) return bad("This name is reserved");
-  const source = f.source === "modrinth" ? "modrinth" : f.source === "curseforge" ? "curseforge" : null;
-  if (!source) return bad("Source: curseforge or modrinth");
-  const pack = parsePack(source, f.pack, f.version); if (pack.error) return pack;
+  if (["mc-router", "minecraft", "upload"].includes(name)) return bad("This name is reserved");
+  const source = ["modrinth", "curseforge", "serverpack"].includes(f.source) ? f.source : null;
+  if (!source) return bad("Source: curseforge, modrinth or serverpack");
+  const pack = source === "serverpack" ? parseServerPackSpec(f) : parsePack(source, f.pack, f.version); if (pack.error) return pack;
   const memory = Number(f.memory ?? 8), disk = Number(f.disk ?? 30), java = String(f.java ?? "21");
   if (!Number.isInteger(memory) || memory < 2 || memory > 24) return bad("Memory: 2 to 24 GB");
   if (!Number.isInteger(disk) || disk < 5 || disk > 200) return bad("Disk: 5 to 200 GB");
@@ -448,7 +568,8 @@ function buildMinecraft(f, createdBy) {
   let white = parsePlayers(f.whitelist, "Whitelist"); if (white.error) return white;
   white = parsePlayers([...white, ...ops]);   // ops can always join
   if (!white.length) return bad("Whitelist: add at least one player (the server is reachable from the internet)");
-  const spec = { source, slug: pack.slug, version: pack.version, memory, disk, java, ...(motd ? { motd } : {}) };
+  const spec = { source, slug: pack.slug, version: pack.version, ...(source === "serverpack" ? { loader: pack.loader, mc: pack.mc, loaderVersion: pack.loaderVersion } : {}),
+    memory, disk, java, ...(motd ? { motd } : {}) };
   const labels = { app: name, [MANAGED]: "tower", [MC_KIND]: "minecraft" };
   const meta = (n, extra = {}) => ({ name: n, namespace: MC_NS, labels, ...extra });
   const statefulset = {
@@ -895,9 +1016,25 @@ async function route(req, res) {
       await Promise.all(servers.filter(s => s.state === "online").map(s => mcRcon(s.name, ["list"]).then(([r]) => { s.players = parseList(r); }).catch(() => {})));
       return send(res, 200, { servers: servers.sort((a, b) => a.name.localeCompare(b.name)), domains: MC_DOMAINS, java: MC_JAVA });
     }
+    // server pack upload (raw zip body): saved as <MC_PACK_DIR>/<name>.zip, returns what it needs (loader, MC version…)
+    // mode=new: before creating the server (refused if the name is taken) · mode=update: new pack for an existing serverpack server
+    if (m === "PUT" && parts[1] === "upload" && parts.length === 3) {
+      const name = parts[2];
+      if (!DNS_RE.test(name) || name.length > 30 || ["mc-router", "minecraft", "upload"].includes(name)) return send(res, 400, { error: "Pick a valid server name first (lowercase letters, digits, -)" });
+      const update = url.searchParams.get("mode") === "update", cur = await k8s("GET", stsPath(name));
+      if (!update && cur.status === 200) return send(res, 409, { error: `A server named ${name} already exists` });
+      if (update) { let sp = {}; try { sp = JSON.parse(k8sOk(cur).metadata.annotations?.[MC_SPEC] || "{}"); } catch {} if (sp.source !== "serverpack") return send(res, 400, { error: "This server does not use a server pack" }); }
+      const file = String(req.headers["x-filename"] || "server-pack.zip").replace(/[^A-Za-z0-9 ._+()-]/g, "").slice(0, 120);
+      const { tmp, size } = await saveUpload(req, name);
+      let info; try { info = await inspectServerPack(tmp); } catch (e) { fs.rmSync(tmp, { force: true }); throw e; }
+      fs.renameSync(tmp, `${MC_PACK_DIR}/${name}.zip`);
+      audit(who, "mc-pack", `Minecraft ${name}`, { file, size, loader: info.loader || "?", mc: info.mc || "?", update });
+      return send(res, 200, { name, file, ...info });
+    }
     if (m === "POST" && parts.length === 1) {
       const w = buildMinecraft(await readBody(req), who.user);
       if (w.error) return send(res, 400, { error: w.error });
+      if (w.spec.source === "serverpack" && !fs.existsSync(`${MC_PACK_DIR}/${w.name}.zip`)) return send(res, 400, { error: "Upload the server pack first" });
       const names = w.configmap.data.whitelist.split(","), v = await verifyPlayers(names);
       if (v.error) return send(res, 400, { error: v.error });
       const canon = Object.fromEntries(names.map((n, i) => [n.toLowerCase(), v.canonical[i]])), fix = l => l.split(",").filter(Boolean).map(n => canon[n.toLowerCase()] || n).join(",");
@@ -972,7 +1109,8 @@ async function route(req, res) {
       // edit: version, memory, java, motd (restarts the server)
       if (m === "PATCH" && !action) {
         const b = await readBody(req);
-        const w = buildMinecraft({ name, source: spec.source, pack: spec.slug, whitelist: ["placeholder_x"], disk: spec.disk ?? 30,
+        const w = buildMinecraft({ name, source: spec.source, pack: b.pack ?? spec.slug, whitelist: ["placeholder_x"], disk: spec.disk ?? 30,
+          loader: b.loader ?? spec.loader, mc: b.mc ?? spec.mc, loaderVersion: b.loaderVersion ?? spec.loaderVersion,
           version: b.version ?? spec.version, memory: b.memory ?? spec.memory, java: b.java ?? spec.java, motd: b.motd ?? spec.motd }, who.user);
         if (w.error) return send(res, 400, { error: w.error });
         const idx = (sts.spec.template.spec.containers || []).findIndex(c => c.name === "mc");
@@ -981,13 +1119,14 @@ async function route(req, res) {
           { op: "replace", path: `/spec/template/spec/containers/${idx}`, value: mcContainer(name, w.spec) },
           { op: "replace", path: `/metadata/annotations/${MC_SPEC.replace("/", "~1")}`, value: JSON.stringify(w.spec) }], "application/json-patch+json"));
         await patchSvc({ metadata: { annotations: MC_FIRST_BOOT } });
-        audit(who, "mc-edit", target, { version: w.spec.version || "latest", memory: w.spec.memory, java: w.spec.java });
+        audit(who, "mc-edit", target, { version: w.spec.source === "serverpack" ? `${w.spec.loader} ${w.spec.loaderVersion || "latest"} · ${w.spec.mc}` : w.spec.version || "latest", memory: w.spec.memory, java: w.spec.java });
         return send(res, 200, { spec: w.spec });
       }
       if (m === "DELETE" && !action) {
         const world = url.searchParams.get("world") === "delete";
         k8sOk(await k8s("DELETE", stsPath(name)));
         for (const p of [`${base}/services/${name}`, `${base}/configmaps/${name}-players`, ...(world ? [`${base}/persistentvolumeclaims/${name}-data`] : [])]) await k8s("DELETE", p);
+        if (world) fs.rmSync(`${MC_PACK_DIR}/${name}.zip`, { force: true });   // kept with the world, so a re-create can reuse it
         audit(who, "delete", target, { world: world ? "deleted" : "kept" });
         return send(res, 200, { world: world ? "deleted" : "kept" });
       }
@@ -1061,4 +1200,4 @@ if (require.main === module) {
     if (!res.headersSent) send(res, e.status || 500, { error: e.message });
   })).listen(8081, "127.0.0.1", () => console.log(JSON.stringify({ "log.level": "info", message: "tower api listening on 127.0.0.1:8081" })));
 }
-module.exports = { parsePack, parsePlayers, buildMinecraft, mcContainer, rconPacket, rconParse, parseList, mcView, vpnView, apnsJwt, apnsPayload, apnsDead, storageView, backingOf, encryptPush, vapidAuth, newVapid, validSubscription, alertMessage, actionMessage, moveBlockers, describePod, isRWO, hashPassword, checkPassword, signSession, verifySession, parseCookies, validateSignup, buildWorkload, summarize, safeEqual };
+module.exports = { parsePack, detectServerPack, inspectServerPack, parseServerPackSpec, javaFor, parsePlayers, buildMinecraft, mcContainer, rconPacket, rconParse, parseList, mcView, vpnView, apnsJwt, apnsPayload, apnsDead, storageView, backingOf, encryptPush, vapidAuth, newVapid, validSubscription, alertMessage, actionMessage, moveBlockers, describePod, isRWO, hashPassword, checkPassword, signSession, verifySession, parseCookies, validateSignup, buildWorkload, summarize, safeEqual };

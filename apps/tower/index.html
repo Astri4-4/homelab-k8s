@@ -399,11 +399,21 @@
     <h2 id="dlg-mc-t">New Minecraft server</h2>
     <div class="row">
       <div><label for="mc-name">Name (becomes the address)</label><input id="mc-name" required pattern="[a-z0-9]([-a-z0-9]*[a-z0-9])?" maxlength="30" placeholder="atm10" autocapitalize="none" spellcheck="false"></div>
-      <div><label for="mc-src">Source</label><select id="mc-src"><option value="curseforge">CurseForge</option><option value="modrinth">Modrinth</option></select></div>
+      <div><label for="mc-src">Source</label><select id="mc-src"><option value="curseforge">CurseForge</option><option value="modrinth">Modrinth</option><option value="serverpack">Server pack (upload a zip)</option></select></div>
     </div>
-    <label for="mc-pack">Modpack: page link or slug</label><input id="mc-pack" required placeholder="https://www.curseforge.com/minecraft/modpacks/all-the-mods-10" autocapitalize="none" spellcheck="false">
+    <div id="mc-auto"><label for="mc-pack">Modpack: page link or slug</label><input id="mc-pack" required placeholder="https://www.curseforge.com/minecraft/modpacks/all-the-mods-10" autocapitalize="none" spellcheck="false"></div>
+    <div id="mc-sp" hidden>
+      <label for="mc-file">Server pack zip (e.g. the CurseForge “Server Pack” file). Fill in the name first: it uploads right away</label><input id="mc-file" type="file" accept=".zip,application/zip">
+      <progress id="mc-prog" max="1" value="0" hidden style="width:100%"></progress>
+      <div class="meta" id="mc-spinfo"></div>
+      <div class="row">
+        <div><label for="mc-loader">Loader</label><select id="mc-loader"><option value="neoforge">NeoForge</option><option value="forge">Forge</option><option value="fabric">Fabric</option><option value="quilt">Quilt</option></select></div>
+        <div><label for="mc-mcv">Minecraft version</label><input id="mc-mcv" placeholder="1.21.1" autocapitalize="none" spellcheck="false"></div>
+        <div><label for="mc-lv">Loader version (empty = latest)</label><input id="mc-lv" placeholder="21.1.77" autocapitalize="none" spellcheck="false"></div>
+      </div>
+    </div>
     <div class="row">
-      <div><label for="mc-ver" id="mc-ver-l">Version (file id of the client pack, not the Server Pack, or e.g. 1.2.3; empty = latest)</label><input id="mc-ver" placeholder="latest" autocapitalize="none" spellcheck="false"></div>
+      <div id="mc-ver-w"><label for="mc-ver" id="mc-ver-l">Version (file id of the client pack, not the Server Pack, or e.g. 1.2.3; empty = latest)</label><input id="mc-ver" placeholder="latest" autocapitalize="none" spellcheck="false"></div>
       <div><label for="mc-java">Java</label><select id="mc-java"><option value="21">21 · MC 1.20.5+</option><option value="17">17 · MC 1.18 – 1.20.4</option><option value="25">25 · newest</option><option value="8">8 · MC ≤ 1.16 (Modrinth only)</option></select></div>
     </div>
     <div class="row">
@@ -434,8 +444,18 @@
   <form method="dialog" id="mce-form">
     <h2 id="dlg-mce-t">Server settings</h2>
     <div class="meta" id="mce-pack"></div>
+    <div id="mce-sp" hidden>
+      <label for="mce-file">New version of the server pack (optional): uploads right away, applied when you save</label><input id="mce-file" type="file" accept=".zip,application/zip">
+      <progress id="mce-prog" max="1" value="0" hidden style="width:100%"></progress>
+      <div class="meta" id="mce-spinfo"></div>
+      <div class="row">
+        <div><label for="mce-loader">Loader</label><select id="mce-loader"><option value="neoforge">NeoForge</option><option value="forge">Forge</option><option value="fabric">Fabric</option><option value="quilt">Quilt</option></select></div>
+        <div><label for="mce-mcv">Minecraft version</label><input id="mce-mcv" placeholder="1.21.1" autocapitalize="none" spellcheck="false"></div>
+        <div><label for="mce-lv">Loader version (empty = latest)</label><input id="mce-lv" placeholder="21.1.77" autocapitalize="none" spellcheck="false"></div>
+      </div>
+    </div>
     <div class="row">
-      <div><label for="mce-ver" id="mce-ver-l">Version (empty = latest)</label><input id="mce-ver" placeholder="latest" autocapitalize="none" spellcheck="false"></div>
+      <div id="mce-ver-w"><label for="mce-ver" id="mce-ver-l">Version (empty = latest)</label><input id="mce-ver" placeholder="latest" autocapitalize="none" spellcheck="false"></div>
       <div><label for="mce-java">Java</label><select id="mce-java"><option value="21">21</option><option value="17">17</option><option value="25">25</option><option value="8">8</option></select></div>
     </div>
     <div class="row">
@@ -1343,7 +1363,8 @@ $("#new-form").onsubmit = async ev => {
 /* ---------- Minecraft servers (tower api sidecar + mc-router) ---------- */
 state.mc = [];
 const MC_STATE = { online: ["good", "Online"], starting: ["warning", "Starting…"], asleep: ["neutral", "Asleep"], stopped: ["warning", "Stopped"], failing: ["critical", "Failing"] };
-const MC_SRC = { curseforge: "CurseForge", modrinth: "Modrinth" };
+const MC_SRC = { curseforge: "CurseForge", modrinth: "Modrinth", serverpack: "Server pack" };
+const MC_LOADER = { neoforge: "NeoForge", forge: "Forge", fabric: "Fabric", quilt: "Quilt" };
 async function loadMinecraft() {
   let r;
   try { r = await api("minecraft"); }
@@ -1365,7 +1386,8 @@ function renderMinecraft() {
   $("#mc-count").textContent = list.length ? `· ${list.length} (${online.length} online, ${online.reduce((n, s) => n + (s.players?.online || 0), 0)} playing)` : "";
   if (!list.length) { $("#mc-grid").replaceChildren(el("div", { className: "empty", textContent: "No server yet: + New server, paste a modpack link." })); return; }
   $("#mc-grid").replaceChildren(...list.map(s => {
-    const pack = `${MC_SRC[s.source] || s.source} · ${s.slug} · ${s.version || "latest"}`;
+    const pack = s.source === "serverpack" ? `${s.slug} · ${MC_LOADER[s.loader] || s.loader} ${s.loaderVersion || "latest"} · MC ${s.mc}`
+      : `${MC_SRC[s.source] || s.source} · ${s.slug} · ${s.version || "latest"}`;
     const addrs = (s.hosts || []).map(h => el("div", { className: "addr" }, el("small", { textContent: h.includes(".home.") ? "LAN/VPN" : "Internet" }), el("code", { textContent: h, title: h }), copyBtn(h)));
     const who = s.state === "online" ? s.players ? `${s.players.online}/${s.players.max} online${s.players.names.length ? ` · ${s.players.names.join(", ")}` : ""}` : "online"
       : s.state === "asleep" ? "Joining wakes it up (it takes a few minutes for a modpack)." : s.state === "stopped" ? "Stopped: joining does not wake it. Start it here."
@@ -1390,7 +1412,41 @@ function renderMinecraft() {
 }
 // new server
 const mcVerLabel = (src, id) => { $(id).textContent = src === "modrinth" ? "Version (number or id, * allowed, empty = latest)" : "Version (file id of the client pack, not the Server Pack, or e.g. 1.2.3; empty = latest)"; };
-$("#mc-src").onchange = e => { mcVerLabel(e.target.value, "#mc-ver-l"); $("#mc-pack").placeholder = e.target.value === "modrinth" ? "https://modrinth.com/modpack/cobblemon-fabric" : "https://www.curseforge.com/minecraft/modpacks/all-the-mods-10"; };
+$("#mc-src").onchange = e => {
+  const sp = e.target.value === "serverpack";
+  $("#mc-auto").hidden = $("#mc-ver-w").hidden = sp; $("#mc-sp").hidden = !sp; $("#mc-pack").required = !sp;
+  if (!sp) { mcVerLabel(e.target.value, "#mc-ver-l"); $("#mc-pack").placeholder = e.target.value === "modrinth" ? "https://modrinth.com/modpack/cobblemon-fabric" : "https://www.curseforge.com/minecraft/modpacks/all-the-mods-10"; }
+};
+// server pack upload (raw zip, with progress): Tower stores it on the NAS and says which loader / versions it needs
+function uploadPack(px, name, mode) {
+  const f = $(`#${px}-file`).files[0], prog = $(`#${px}-prog`), info = $(`#${px}-spinfo`);
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open("PUT", `api/tower/minecraft/upload/${encodeURIComponent(name)}?mode=${mode}`);
+    x.setRequestHeader("X-Tower-Request", "1"); x.setRequestHeader("X-Filename", f.name.replace(/[^\x20-\x7e]/g, "_"));
+    x.upload.onprogress = e => { if (e.lengthComputable) { prog.value = e.loaded / e.total; info.textContent = `Uploading… ${Math.round(e.loaded / e.total * 100)} % of ${fmtBytes(e.total)}`; } };
+    x.upload.onload = () => { info.textContent = "Checking the pack…"; };
+    x.onload = () => { let j = {}; try { j = JSON.parse(x.responseText); } catch {} if (x.status === 401) location.href = "login"; x.status < 300 ? resolve(j) : reject(new Error(j.error || `error ${x.status}`)); };
+    x.onerror = () => reject(new Error("Upload failed (network)"));
+    prog.hidden = false; prog.value = 0; x.send(f);
+  }).then(d => {
+    if (d.loader) $(`#${px}-loader`).value = d.loader;
+    $(`#${px}-mcv`).value = d.mc || ""; $(`#${px}-lv`).value = d.loaderVersion || "";
+    if (d.java) $(px === "mc" ? "#mc-java" : "#mce-java").value = d.java;
+    const miss = [!d.loader && "loader", !d.mc && "Minecraft version"].filter(Boolean);
+    info.textContent = `✓ ${d.file} · ${fmtBytes(d.size)} · ${d.mods} mods${miss.length ? ` · could not find the ${miss.join(" and ")}: fill it in below` : " · detected below, check it"}`;
+    return d;
+  }).catch(e => { info.textContent = ""; $(`#${px}-file`).value = ""; throw e; }).finally(() => { prog.hidden = true; });
+}
+$("#mc-file").onchange = async () => {
+  if (!$("#mc-file").files[0]) return;
+  const name = $("#mc-name").value.trim(); $("#mc-err").textContent = ""; state.mcUp = null;
+  if (!$("#mc-name").checkValidity() || !name) { $("#mc-file").value = ""; $("#mc-err").textContent = "Fill in the server name first: the pack is stored under it"; return; }
+  const go = $("#mc-go"); go.disabled = true;
+  try { state.mcUp = { name, ...(await uploadPack("mc", name, "new")) }; if (!$("#mc-motd").value) $("#mc-motd").placeholder = state.mcUp.file.replace(/\.zip$/i, ""); }
+  catch (e) { $("#mc-err").textContent = e.message; } finally { go.disabled = false; }
+};
+$("#mc-name").addEventListener("input", () => { if (state.mcUp && state.mcUp.name !== $("#mc-name").value.trim()) { state.mcUp = null; $("#mc-file").value = ""; $("#mc-spinfo").textContent = "The name changed: choose the zip again"; } });
 // pasting a link picks the source and suggests a name
 $("#mc-pack").oninput = e => {
   const v = e.target.value.trim(), m = v.match(/(curseforge\.com\/minecraft\/modpacks|modrinth\.com\/modpack)\/([A-Za-z0-9_-]+)/);
@@ -1398,16 +1454,19 @@ $("#mc-pack").oninput = e => {
   $("#mc-src").value = m[1].startsWith("modrinth") ? "modrinth" : "curseforge"; $("#mc-src").onchange({ target: $("#mc-src") });
   if (!$("#mc-name").value) $("#mc-name").value = m[2].toLowerCase().replace(/^all-the-mods-/, "atm").replace(/[^a-z0-9-]/g, "-").slice(0, 30).replace(/-+$/, "");
 };
-$("#mc-new").onclick = () => { $("#mc-err").textContent = ""; $("#dlg-mc").showModal(); $("#mc-pack").focus(); };
+$("#mc-new").onclick = () => { $("#mc-err").textContent = ""; state.mcUp = null; $("#mc-spinfo").textContent = ""; $("#mc-src").onchange({ target: $("#mc-src") }); $("#dlg-mc").showModal(); $("#mc-pack").focus(); };
 $("#mc-form").onsubmit = async ev => {
   if (ev.submitter?.value !== "ok") return;
   ev.preventDefault();
   if (!$("#mc-form").reportValidity()) return;
   const go = $("#mc-go"); go.disabled = true; $("#mc-err").textContent = "";
   try {
-    const r = await api("minecraft", "POST", { name: $("#mc-name").value.trim(), source: $("#mc-src").value, pack: $("#mc-pack").value.trim(), version: $("#mc-ver").value.trim(),
+    const sp = $("#mc-src").value === "serverpack", name = $("#mc-name").value.trim();
+    if (sp && state.mcUp?.name !== name) throw new Error("Choose the server pack zip first");
+    const r = await api("minecraft", "POST", { name, source: $("#mc-src").value, pack: sp ? state.mcUp.file : $("#mc-pack").value.trim(), version: $("#mc-ver").value.trim(),
+      ...(sp ? { loader: $("#mc-loader").value, mc: $("#mc-mcv").value.trim(), loaderVersion: $("#mc-lv").value.trim() } : {}),
       java: $("#mc-java").value, memory: Number($("#mc-mem").value), disk: Number($("#mc-disk").value), whitelist: $("#mc-white").value, ops: $("#mc-ops").value, motd: $("#mc-motd").value.trim() });
-    toast(`Created ${r.name}${r.reusedWorld ? " (kept world reused)" : ""}: installing the pack…`); $("#dlg-mc").close(); $("#mc-form").reset(); setTimeout(loadMinecraft, 1500);
+    toast(`Created ${r.name}${r.reusedWorld ? " (kept world reused)" : ""}: installing the pack…`); $("#dlg-mc").close(); $("#mc-form").reset(); state.mcUp = null; $("#mc-spinfo").textContent = ""; setTimeout(loadMinecraft, 1500);
   } catch (e) { $("#mc-err").textContent = e.message; } finally { go.disabled = false; }
 };
 // players
@@ -1429,6 +1488,8 @@ function openMcSettings(s) {
   state.mcEdit = s; $("#dlg-mce-t").textContent = `Settings · ${s.name}`; $("#mce-err").textContent = "";
   $("#mce-pack").textContent = `${MC_SRC[s.source] || s.source} · ${s.slug}`; mcVerLabel(s.source, "#mce-ver-l");
   $("#mce-ver").value = s.version || ""; $("#mce-java").value = s.java; $("#mce-mem").value = s.memory; $("#mce-motd").value = s.motd || "";
+  const sp = s.source === "serverpack"; $("#mce-sp").hidden = !sp; $("#mce-ver-w").hidden = sp; state.mceUp = null; $("#mce-file").value = ""; $("#mce-spinfo").textContent = "";
+  if (sp) { $("#mce-pack").textContent = `Server pack · ${s.slug}`; $("#mce-loader").value = s.loader; $("#mce-mcv").value = s.mc || ""; $("#mce-lv").value = s.loaderVersion || ""; }
   $("#dlg-mce").showModal();
 }
 $("#mce-form").onsubmit = async ev => {
@@ -1436,9 +1497,16 @@ $("#mce-form").onsubmit = async ev => {
   ev.preventDefault();
   const go = $("#mce-go"); go.disabled = true; $("#mce-err").textContent = "";
   try {
-    await api(`minecraft/${state.mcEdit.name}`, "PATCH", { version: $("#mce-ver").value.trim(), java: $("#mce-java").value, memory: Number($("#mce-mem").value), motd: $("#mce-motd").value.trim() });
+    const sp = state.mcEdit.source === "serverpack";
+    await api(`minecraft/${state.mcEdit.name}`, "PATCH", { version: $("#mce-ver").value.trim(), java: $("#mce-java").value, memory: Number($("#mce-mem").value), motd: $("#mce-motd").value.trim(),
+      ...(sp ? { loader: $("#mce-loader").value, mc: $("#mce-mcv").value.trim(), loaderVersion: $("#mce-lv").value.trim(), ...(state.mceUp ? { pack: state.mceUp.file } : {}) } : {}) });
     toast(`Saved: ${state.mcEdit.name} restarts`); $("#dlg-mce").close(); setTimeout(loadMinecraft, 1500);
   } catch (e) { $("#mce-err").textContent = e.message; } finally { go.disabled = false; }
+};
+$("#mce-file").onchange = async () => {
+  if (!$("#mce-file").files[0]) return;
+  const go = $("#mce-go"); go.disabled = true; $("#mce-err").textContent = ""; state.mceUp = null;
+  try { state.mceUp = await uploadPack("mce", state.mcEdit.name, "update"); } catch (e) { $("#mce-err").textContent = e.message; } finally { go.disabled = false; }
 };
 // delete: the world (PVC) is kept unless asked; NAS backups always stay
 function deleteMc(s) {

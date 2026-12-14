@@ -159,6 +159,15 @@ anything pushed to master gets deployed. Comments in manifests are in French.
   `tower.sachaguerin.fr/first-boot: "true"`; a 60 s loop in the sidecar removes both once the server is ready. After that the server
   stays up until a player has joined and left (no timer is armed before). CurseForge version = file id (`CF_FILE_ID`, must be the
   client pack, not the Server Pack: no manifest.json) or part of the file name (`CF_FILENAME_MATCHER`, e.g. `0.1.4`).
+- **Server packs** (source `serverpack`, added 2026-12-14): the user uploads the pack's server zip in Tower (new-server dialog, or Settings for
+  a new version). `PUT /api/tower/minecraft/upload/<name>?mode=new|update` (raw body, ≤ 4 GB; nginx location with
+  `proxy_request_buffering off`; Traefik entrypoint `readTimeout` raised to 15m) streams it to the NAS share as `_packs/<name>.zip`
+  (Tower's api container runs as uid 1000 and mounts the NFS share at `/nas`). Tower reads the zip (manifest.json, variables.txt,
+  server-setup-config.yaml, start scripts, installer/library jar names) to find loader, MC version and loader version and suggests Java;
+  the user can correct them. The server runs `TYPE=NEOFORGE|FORGE|FABRIC|QUILT` + `VERSION` + loader version + `GENERIC_PACK=/packs/<name>.zip`
+  (share subPath `_packs` mounted read-only): the image installs the loader and unpacks the zip (finds the base folder itself; on a new
+  version it removes the previous pack's files listed in `/data/manifest.txt`). Deleting a server with its world deletes its zip.
+  Use this when AUTO_CURSEFORGE fails (e.g. a mod whose CDN download returns 403, as `nep-1.21.1-0.8.2.jar` in Project OneBlock).
 - Whitelist is always enforced (`ENFORCE_WHITELIST`, online mode). **The image resolves every name on PlayerDB and crash-loops on an unknown
   one**, so Tower checks names on playerdb.co first (and fixes their case). Players are applied live over RCON when the server is up
   (`whitelist add/remove`, `op/deop`) and synced from the ConfigMap at each start (`EXISTING_*_FILE=SYNCHRONIZE`).

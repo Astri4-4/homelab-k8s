@@ -198,4 +198,49 @@ assert.strictEqual(A.mcView(sts(0, 0), svcOff, null, null).state, "stopped");
 assert.strictEqual(A.mcView(sts(1, 1), {}, null, null).state, "online");
 assert.strictEqual(A.mcView(sts(1, 0), {}, { status: { containerStatuses: [{ name: "mc", restartCount: 3, state: { waiting: { reason: "CrashLoopBackOff" } } }] } }, null).state, "failing");
 assert.strictEqual(A.mcView(sts(1, 0), {}, null, { data: { whitelist: "Steve,Alex", ops: "" } }).whitelist.length, 2);
+// server packs: a minimal zip writer (deflate) to feed inspectServerPack real files
+{
+  const zlib = require("zlib"), os = require("os"), path = require("path"), fs = require("fs");
+  const crc32 = b => { let c, crc = 0xffffffff; for (const x of b) { c = (crc ^ x) & 0xff; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; crc = (crc >>> 8) ^ c; } return (crc ^ 0xffffffff) >>> 0; };
+  const mkzip = files => {
+    const locals = [], cds = []; let off = 0;
+    for (const [name, content] of Object.entries(files)) {
+      const raw = Buffer.from(content), data = zlib.deflateRawSync(raw), n = Buffer.from(name), crc = crc32(raw);
+      const h = Buffer.alloc(30); h.writeUInt32LE(0x04034b50, 0); h.writeUInt16LE(20, 4); h.writeUInt16LE(8, 8); h.writeUInt32LE(crc, 14); h.writeUInt32LE(data.length, 18); h.writeUInt32LE(raw.length, 22); h.writeUInt16LE(n.length, 26);
+      const c = Buffer.alloc(46); c.writeUInt32LE(0x02014b50, 0); c.writeUInt16LE(20, 6); c.writeUInt16LE(8, 10); c.writeUInt32LE(crc, 16); c.writeUInt32LE(data.length, 20); c.writeUInt32LE(raw.length, 24); c.writeUInt16LE(n.length, 28); c.writeUInt32LE(off, 42);
+      locals.push(h, n, data); cds.push(c, n); off += 30 + n.length + data.length;
+    }
+    const cd = Buffer.concat(cds), e = Buffer.alloc(22); e.writeUInt32LE(0x06054b50, 0); e.writeUInt16LE(cds.length / 2, 8); e.writeUInt16LE(cds.length / 2, 10); e.writeUInt32LE(cd.length, 12); e.writeUInt32LE(off, 16);
+    return Buffer.concat([...locals, cd, e]);
+  };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tower-sp-")), zf = (n, files) => { const f = path.join(dir, n); fs.writeFileSync(f, mkzip(files)); return f; };
+  (async () => {
+    // NeoForge pack with a top folder, the version only in the start script
+    let d = await A.inspectServerPack(zf("neo.zip", { "Pack-0.1.4/mods/a.jar": "x", "Pack-0.1.4/mods/b.jar": "y", "Pack-0.1.4/startserver.sh": "#!/bin/sh\nNEOFORGE_VERSION=21.1.77\njava -jar neoforge-${NEOFORGE_VERSION}-installer.jar" }));
+    assert.deepStrictEqual([d.loader, d.mc, d.loaderVersion, d.java, d.mods], ["neoforge", "1.21.1", "21.1.77", "21", 2]);
+    // ServerStarter variables.txt (ATM style)
+    d = await A.inspectServerPack(zf("atm.zip", { "variables.txt": "MINECRAFT_VERSION=1.20.1\nMODLOADER=Forge\nMODLOADER_VERSION=47.2.0\n", "mods/x.jar": "x" }));
+    assert.deepStrictEqual([d.loader, d.mc, d.loaderVersion, d.java], ["forge", "1.20.1", "47.2.0", "17"]);
+    // Fabric from library paths
+    d = await A.inspectServerPack(zf("fab.zip", { "libraries/net/fabricmc/fabric-loader/0.16.10/fabric-loader-0.16.10.jar": "x", "libraries/net/fabricmc/intermediary/1.21.1/i.jar": "y", "mods/m.jar": "z" }));
+    assert.deepStrictEqual([d.loader, d.mc, d.loaderVersion], ["fabric", "1.21.1", "0.16.10"]);
+    // a client export: manifest.json, and no mods folder -> refused
+    await assert.rejects(A.inspectServerPack(zf("client.zip", { "manifest.json": '{"minecraft":{"version":"1.21.1","modLoaders":[{"id":"neoforge-21.1.77","primary":true}]}}', "overrides/config/a.toml": "" })), /no mods\//);
+    fs.writeFileSync(path.join(dir, "bad.zip"), "hello"); await assert.rejects(A.inspectServerPack(path.join(dir, "bad.zip")), /Not a zip/);
+    // forge installer jar name
+    assert.deepStrictEqual(A.detectServerPack(["forge-1.20.1-47.3.0-installer.jar", "mods/a.jar"], {}).loaderVersion, "47.3.0");
+    // spec + container
+    const mcs = A.buildMinecraft({ name: "ob", source: "serverpack", pack: "Project-OneBlock-ServerPack-0.1.4.zip", loader: "neoforge", mc: "1.21.1", loaderVersion: "21.1.77", whitelist: "Steve" }, "t");
+    assert.ok(!mcs.error, mcs.error);
+    const c = mcs.statefulset.spec.template.spec.containers[0], e = Object.fromEntries(c.env.map(x => [x.name, x.value]));
+    assert.deepStrictEqual([e.TYPE, e.VERSION, e.NEOFORGE_VERSION, e.GENERIC_PACK], ["NEOFORGE", "1.21.1", "21.1.77", "/packs/ob.zip"]);
+    assert.ok(c.volumeMounts.some(v => v.mountPath === "/packs" && v.subPath === "_packs" && v.readOnly));
+    assert.strictEqual(mcs.spec.slug, "Project-OneBlock-ServerPack-0.1.4");
+    assert.ok(A.buildMinecraft({ name: "ob", source: "serverpack", loader: "bukkit", mc: "1.21.1", whitelist: "Steve" }, "t").error);
+    assert.ok(A.buildMinecraft({ name: "upload", source: "serverpack", loader: "fabric", mc: "1.21.1", whitelist: "Steve" }, "t").error);
+    assert.deepStrictEqual(["1.21.1", "1.20.4", "1.16.5", "26.1"].map(A.javaFor), ["21", "17", "8", "25"]);
+    fs.rmSync(dir, { recursive: true, force: true });
+    console.log("serverpack tests OK");
+  })().catch(e => { console.error(e); process.exit(1); });
+}
 console.log("api.test OK");

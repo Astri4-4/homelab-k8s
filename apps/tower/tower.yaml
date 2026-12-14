@@ -75,6 +75,9 @@ spec:
               valueFrom:
                 secretKeyRef: { name: tower-auth, key: alert-hook-token }
           securityContext:
+            # uid 1000 : propriétaire du partage NFS minecraft-backups (packs de serveur déposés dans _packs/)
+            runAsUser: 1000
+            runAsGroup: 1000
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities: { drop: [ALL] }
@@ -84,7 +87,11 @@ spec:
           volumeMounts:
             - { name: api, mountPath: /app, readOnly: true }
             - { name: sa, mountPath: /var/run/secrets/tower-sa, readOnly: true }
+            - { name: nas, mountPath: /nas }
       volumes:
+        # partage des sauvegardes Minecraft : Tower y écrit les packs de serveur envoyés (_packs/<nom>.zip)
+        - name: nas
+          nfs: { server: 192.168.10.33, path: /mnt/Storage/minecraft-backups }
         - name: web
           configMap: { name: tower-web }
         - name: nginx
