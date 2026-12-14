@@ -540,6 +540,29 @@ function mcView(sts, svc, pod, cm) {
     started: cs?.state?.running?.startedAt || null, createdBy: sts.metadata.annotations?.["tower.sachaguerin.fr/created-by"] || null, created: sts.metadata.creationTimestamp,
   };
 }
+// The image resolves every whitelist/ops name on PlayerDB and refuses to start on an unknown one:
+// check names here first. Returns canonical names; a PlayerDB outage does not block (names are kept as typed).
+const playerCache = new Map();   // lower-case name -> canonical name (or null = does not exist), 24 h
+function playerdb(name) {
+  return new Promise(resolve => {
+    const req = https.get(`https://playerdb.co/api/player/minecraft/${encodeURIComponent(name)}`, { headers: { "User-Agent": "tower-homelab" }, timeout: 6000 }, res => {
+      let buf = ""; res.setEncoding("utf8"); res.on("data", c => buf += c);
+      res.on("end", () => { let j = {}; try { j = JSON.parse(buf); } catch {}
+        resolve(j.code === "player.found" ? j.data?.player?.username || name : res.statusCode === 400 && j.code === "minecraft.invalid_username" ? null : undefined); });
+    });
+    req.on("timeout", () => req.destroy()); req.on("error", () => resolve(undefined));
+  });
+}
+async function verifyPlayers(names) {
+  const unknown = [], canonical = await Promise.all(names.map(async n => {
+    const k = n.toLowerCase(), c = playerCache.get(k);
+    let r = c && c.until > Date.now() ? c.name : undefined;
+    if (r === undefined) { r = await playerdb(n); if (r !== undefined) playerCache.set(k, { name: r, until: Date.now() + 864e5 }); }
+    if (r === null) unknown.push(n);
+    return r || n;
+  }));
+  return unknown.length ? { error: `Unknown Minecraft player${unknown.length > 1 ? "s" : ""}: ${unknown.join(", ")} (check the spelling: the server would refuse to start)` } : { canonical };
+}
 let mcPassword = null;
 async function mcRcon(name, commands) {
   if (!mcPassword) mcPassword = Buffer.from(k8sOk(await k8s("GET", `/api/v1/namespaces/${MC_NS}/secrets/minecraft`)).data["rcon-password"], "base64").toString();
@@ -871,6 +894,10 @@ async function route(req, res) {
     if (m === "POST" && parts.length === 1) {
       const w = buildMinecraft(await readBody(req), who.user);
       if (w.error) return send(res, 400, { error: w.error });
+      const names = w.configmap.data.whitelist.split(","), v = await verifyPlayers(names);
+      if (v.error) return send(res, 400, { error: v.error });
+      const canon = Object.fromEntries(names.map((n, i) => [n.toLowerCase(), v.canonical[i]])), fix = l => l.split(",").filter(Boolean).map(n => canon[n.toLowerCase()] || n).join(",");
+      w.configmap.data = { whitelist: fix(w.configmap.data.whitelist), ops: fix(w.configmap.data.ops) };
       if ((await k8s("GET", stsPath(w.name))).status === 200) return send(res, 409, { error: `A server named ${w.name} already exists` });
       // PVC kept on purpose when a server is deleted without its world: reuse it (same name = same world)
       const pvc = await k8s("POST", `${base}/persistentvolumeclaims`, w.pvc); if (pvc.status !== 409) k8sOk(pvc);
@@ -904,8 +931,11 @@ async function route(req, res) {
       if (m === "PUT" && action === "players") {
         const b = await readBody(req), w0 = parsePlayers(b.whitelist, "Whitelist"), ops = parsePlayers(b.ops, "Ops");
         if (w0.error || ops.error) return send(res, 400, w0.error ? w0 : ops);
-        const white = parsePlayers([...w0, ...ops]);   // ops can always join
+        let white = parsePlayers([...w0, ...ops]);   // ops can always join
         if (!white.length) return send(res, 400, { error: "Whitelist: keep at least one player" });
+        const v = await verifyPlayers(white); if (v.error) return send(res, 400, { error: v.error });
+        const canon = Object.fromEntries(white.map((n, i) => [n.toLowerCase(), v.canonical[i]]));
+        white = v.canonical; ops.splice(0, ops.length, ...ops.map(n => canon[n.toLowerCase()] || n));
         const cm = k8sOk(await k8s("GET", `${base}/configmaps/${name}-players`)), lower = l => new Set(l.map(x => x.toLowerCase()));
         const was = { whitelist: (cm.data?.whitelist || "").split(",").filter(Boolean), ops: (cm.data?.ops || "").split(",").filter(Boolean) };
         k8sOk(await k8s("PATCH", `${base}/configmaps/${name}-players`, { data: { whitelist: white.join(","), ops: ops.join(",") } }, "application/merge-patch+json"));
