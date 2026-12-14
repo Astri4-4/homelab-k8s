@@ -141,6 +141,30 @@ anything pushed to master gets deployed. Comments in manifests are in French.
 - The tower ingress now has a Let's Encrypt cert (`tower-tls`, cert-manager DNS-01), because the iOS app has no ATS exception. HTTP still works.
 - PhoneBox iOS needed a fix to load https pages in widget iframes (`FramePolicy`, commit d7d08a9, release 1.0.5+).
 
+## Minecraft (modded servers from Tower), added 2026-12-14
+- Argo app `minecraft` (`apps/minecraft/`, ns `minecraft`, privileged): only **mc-router** (itzg/mc-router 1.57.4, hostNetwork on
+  talosmaster:25565), the SealedSecret `minecraft` (`rcon-password`, `restic-password`) and Tower's Role there. The servers themselves are
+  **not in git**: Tower creates them (section Minecraft › + New server, paste a CurseForge or Modrinth link).
+- A server = StatefulSet + Service with the **same name** (mc-router's auto-scale finds the StatefulSet through `spec.serviceName`), PVC
+  `<name>-data` (Longhorn), ConfigMap `<name>-players` (whitelist, ops). Labels `app.kubernetes.io/managed-by: tower`,
+  `tower.sachaguerin.fr/kind: minecraft`; the pack spec is JSON in annotation `tower.sachaguerin.fr/minecraft`. Image
+  `itzg/minecraft-server:java<21|17|25|8>`, TYPE `AUTO_CURSEFORGE` (built-in CF key, Java 17+) or `MODRINTH`. Pinned to talosmaster.
+- Addresses: `<name>.mc.home.sachaguerin.fr` (LAN/VPN, Unbound wildcard) and `<name>.mc.sachaguerin.fr` (internet: Cloudflare `*.mc` DNS-only
+  record to the home IP + OPNsense NAT WAN tcp/25565 → 192.168.10.121). mc-router drops unknown hostnames.
+- Sleep/wake: mc-router scales a server to 0 after 15 min without players; a login wakes it (the player is kicked with a "waking up" message
+  and retries). Tower Stop = replicas 0 + Service annotation `mc-router.itzg.me/autoScaleUp: "false"` (a join does not wake it); Start removes it.
+  Tower states: online, starting, asleep, stopped, failing.
+- Whitelist is always enforced (`ENFORCE_WHITELIST`, online mode). **The image resolves every name on PlayerDB and crash-loops on an unknown
+  one**, so Tower checks names on playerdb.co first (and fixes their case). Players are applied live over RCON when the server is up
+  (`whitelist add/remove`, `op/deop`) and synced from the ConfigMap at each start (`EXISTING_*_FILE=SYNCHRONIZE`).
+- Console: pod log tail (`/api/tower/minecraft/<name>/logs`, Tower's own RCON lines filtered out) + RCON commands. Settings (version,
+  memory, Java, MOTD) replace the `mc` container through a JSON patch and restart the server. Delete keeps the world PVC unless asked;
+  a new server with the same name reuses it.
+- Backups: sidecar `itzg/mc-backup` (restic, every 30 min while someone plays, keep 2 days + 7 daily + 8 weekly) to the NAS NFS share
+  `/mnt/Storage/minecraft-backups/<name>` (the nightly restic-truenas job copies it offsite). Restic password = secret `minecraft` key
+  `restic-password`: keep a copy outside the cluster. The old ATM10 server's tar backups (~148 GB, Nov 2026) are still in that share.
+- mc-router debugging: `DEBUG=true` env shows StatefulSet ADD/UPDATE/DELETE and scale decisions; a missing StatefulSet mapping only logs at debug.
+
 ## Open items (as of 2026-12-04)
 - Verified 2026-12-04: pod logs from all 3 nodes, Talos logs from both home servers, all 12 Prometheus jobs up,
   hwmon temps, cAdvisor, kube-state-metrics, GPU metrics, the 7 Homelab dashboards, Kibana data view `filebeat-*`.
