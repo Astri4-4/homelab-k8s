@@ -1197,6 +1197,8 @@ async function mcFirstBootWatch() {
 }
 
 if (require.main === module) {
+  // uploads cut by a restart leave .part files behind: nothing can still be writing them now
+  fs.readdir(MC_PACK_DIR, (err, l) => { for (const f of err ? [] : l) if (f.endsWith(".part")) fs.rm(`${MC_PACK_DIR}/${f}`, { force: true }, () => {}); });
   setInterval(() => mcFirstBootWatch().catch(e => console.error(JSON.stringify({ "log.level": "error", message: `minecraft first-boot watch: ${e.message}` }))), 60000);
   http.createServer((req, res) => route(req, res).catch(e => {
     if (!e.status || e.status >= 500) console.error(JSON.stringify({ "log.level": "error", message: `tower api: ${e.message}`, path: req.url }));
