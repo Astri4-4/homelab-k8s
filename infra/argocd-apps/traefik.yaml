@@ -17,12 +17,12 @@ spec:
         hostNetwork: true
         # publie l'IP du nœud dans status.loadBalancer des Ingress, sinon ArgoCD les voit "Progressing" à vie
         additionalArguments:
-          - --providers.kubernetesingress.ingressendpoint.ip=192.168.10.120
+          - --providers.kubernetesingress.ingressendpoint.ip=192.168.10.121
           # uploads lents (packs de serveur Minecraft via Tower, plusieurs centaines de Mo) : 60 s par défaut en v3
           - --entryPoints.web.transport.respondingTimeouts.readTimeout=15m
           - --entryPoints.websecure.transport.respondingTimeouts.readTimeout=15m
         nodeSelector:
-          kubernetes.io/hostname: talosnode1
+          kubernetes.io/hostname: talosmaster   # talosnode1 débranché (2026-12-11)
         updateStrategy:
           type: RollingUpdate
           rollingUpdate:
