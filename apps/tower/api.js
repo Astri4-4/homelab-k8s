@@ -404,6 +404,9 @@ function parsePlayers(v, label = "Players") {
   if (out.length > 200) return bad(`${label}: at most 200`);
   return out;
 }
+// mc-router arms its 15 min sleep timer as soon as the Service appears and only a player resets it: a big pack still installing
+// would be put to sleep mid-install. So sleep is off until the server has been online once (mcFirstBootWatch lifts it).
+const MC_FIRST_BOOT = { "mc-router.itzg.me/autoScaleDown": "false", "tower.sachaguerin.fr/first-boot": "true" };
 const mcHosts = name => MC_DOMAINS.map(d => `${name}.${d}`);
 // The "mc" container, rebuilt from the stored spec on every edit (so removed options really go away)
 function mcContainer(name, spec) {
@@ -478,7 +481,7 @@ function buildMinecraft(f, createdBy) {
   };
   const service = {
     apiVersion: "v1", kind: "Service",
-    metadata: meta(name, { annotations: { "mc-router.itzg.me/externalServerName": mcHosts(name).join(",") } }),
+    metadata: meta(name, { annotations: { "mc-router.itzg.me/externalServerName": mcHosts(name).join(","), ...MC_FIRST_BOOT } }),
     spec: { selector: { app: name }, ports: [{ name: "minecraft", port: 25565, targetPort: "minecraft" }, { name: "rcon", port: 25575, targetPort: "rcon" }] },
   };
   const pvc = { apiVersion: "v1", kind: "PersistentVolumeClaim", metadata: meta(`${name}-data`), spec: { accessModes: ["ReadWriteOnce"], storageClassName: "longhorn", resources: { requests: { storage: `${disk}Gi` } } } };
@@ -977,6 +980,7 @@ async function route(req, res) {
         k8sOk(await k8s("PATCH", stsPath(name), [
           { op: "replace", path: `/spec/template/spec/containers/${idx}`, value: mcContainer(name, w.spec) },
           { op: "replace", path: `/metadata/annotations/${MC_SPEC.replace("/", "~1")}`, value: JSON.stringify(w.spec) }], "application/json-patch+json"));
+        await patchSvc({ metadata: { annotations: MC_FIRST_BOOT } });
         audit(who, "mc-edit", target, { version: w.spec.version || "latest", memory: w.spec.memory, java: w.spec.java });
         return send(res, 200, { spec: w.spec });
       }
@@ -1034,7 +1038,24 @@ async function route(req, res) {
   return send(res, 404, { error: "Not found" });
 }
 
+// every minute: lift the first-boot sleep guard of servers that are online (then the usual sleep/wake applies:
+// the timer starts when the last player leaves)
+async function mcFirstBootWatch() {
+  const sel = `?labelSelector=${encodeURIComponent(`${MC_KIND}=minecraft`)}`;
+  const svcs = await k8s("GET", `/api/v1/namespaces/${MC_NS}/services${sel}`);
+  for (const svc of svcs.status < 300 ? svcs.json.items : []) {
+    if (svc.metadata.annotations?.["tower.sachaguerin.fr/first-boot"] !== "true") continue;
+    const sts = await k8s("GET", `/apis/apps/v1/namespaces/${MC_NS}/statefulsets/${svc.metadata.name}`);
+    if (sts.status === 200 && (sts.json.status?.readyReplicas ?? 0) > 0) {
+      await k8s("PATCH", `/api/v1/namespaces/${MC_NS}/services/${svc.metadata.name}`,
+        { metadata: { annotations: Object.fromEntries(Object.keys(MC_FIRST_BOOT).map(k => [k, null])) } }, "application/merge-patch+json");
+      console.log(JSON.stringify({ "log.level": "info", message: `minecraft ${svc.metadata.name} online: sleep enabled` }));
+    }
+  }
+}
+
 if (require.main === module) {
+  setInterval(() => mcFirstBootWatch().catch(e => console.error(JSON.stringify({ "log.level": "error", message: `minecraft first-boot watch: ${e.message}` }))), 60000);
   http.createServer((req, res) => route(req, res).catch(e => {
     if (!e.status || e.status >= 500) console.error(JSON.stringify({ "log.level": "error", message: `tower api: ${e.message}`, path: req.url }));
     if (!res.headersSent) send(res, e.status || 500, { error: e.message });

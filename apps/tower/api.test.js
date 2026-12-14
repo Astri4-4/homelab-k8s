@@ -152,6 +152,8 @@ assert.deepStrictEqual(A.parsePack("curseforge", "atm10", "0.1.4"), { slug: "atm
 assert.ok(A.parsePack("curseforge", "atm10", "v1 2; rm").error, "CF version: file id or filename part");
 { const e = Object.fromEntries(A.buildMinecraft({ name: "ob", source: "curseforge", pack: "project-oneblock", version: "0.1.4", whitelist: "Steve" }, "t").statefulset.spec.template.spec.containers[0].env.map(x => [x.name, x.value]));
   assert.strictEqual(e.CF_FILENAME_MATCHER, "0.1.4"); assert.strictEqual(e.CF_FILE_ID, undefined); }
+{ const sv = A.buildMinecraft({ name: "ob", source: "modrinth", pack: "cobblemon-fabric", whitelist: "Steve" }, "t").service.metadata.annotations;
+  assert.strictEqual(sv["mc-router.itzg.me/autoScaleDown"], "false", "no sleep before the first boot"); assert.strictEqual(sv["tower.sachaguerin.fr/first-boot"], "true"); }
 assert.ok(A.parsePack("curseforge", "ATM 10; rm").error);
 assert.deepStrictEqual(A.parsePack("modrinth", "https://modrinth.com/modpack/cobblemon-fabric/version/1.6.1"), { slug: "cobblemon-fabric", version: "1.6.1" });
 assert.deepStrictEqual(A.parsePack("modrinth", "fabulously-optimized", "6.*"), { slug: "fabulously-optimized", version: "6.*" });

@@ -154,6 +154,11 @@ anything pushed to master gets deployed. Comments in manifests are in French.
 - Sleep/wake: mc-router scales a server to 0 after 15 min without players; a login wakes it (the player is kicked with a "waking up" message
   and retries). Tower Stop = replicas 0 + Service annotation `mc-router.itzg.me/autoScaleUp: "false"` (a join does not wake it); Start removes it.
   Tower states: online, starting, asleep, stopped, failing.
+  First boot: mc-router arms its sleep timer when the Service appears (only a player resets it), which killed a pack still installing.
+  So Tower creates the Service (and re-marks it on Settings edits) with `mc-router.itzg.me/autoScaleDown: "false"` +
+  `tower.sachaguerin.fr/first-boot: "true"`; a 60 s loop in the sidecar removes both once the server is ready. After that the server
+  stays up until a player has joined and left (no timer is armed before). CurseForge version = file id (`CF_FILE_ID`, must be the
+  client pack, not the Server Pack: no manifest.json) or part of the file name (`CF_FILENAME_MATCHER`, e.g. `0.1.4`).
 - Whitelist is always enforced (`ENFORCE_WHITELIST`, online mode). **The image resolves every name on PlayerDB and crash-loops on an unknown
   one**, so Tower checks names on playerdb.co first (and fixes their case). Players are applied live over RCON when the server is up
   (`whitelist add/remove`, `op/deop`) and synced from the ConfigMap at each start (`EXISTING_*_FILE=SYNCHRONIZE`).
