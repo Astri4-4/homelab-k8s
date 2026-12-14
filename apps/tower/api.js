@@ -487,19 +487,22 @@ async function inspectServerPack(file) {
     return { ...d, size };
   } finally { await fh.close(); }
 }
-// stream an upload to <dir>/<name>.zip (temp file, renamed once it checks out)
-function saveUpload(req, name) {
-  return new Promise((resolve, reject) => {
-    fs.mkdirSync(MC_PACK_DIR, { recursive: true });
-    const tmp = `${MC_PACK_DIR}/.${name}.${crypto.randomBytes(4).toString("hex")}.part`, out = fs.createWriteStream(tmp);
-    let n = 0, failed = false;
-    const fail = e => { if (failed) return; failed = true; out.destroy(); fs.rm(tmp, { force: true }, () => {}); reject(e); };
-    req.on("data", c => { n += c.length; if (n > MC_PACK_MAX) { fail(Object.assign(new Error("Pack too large (4 GB max)"), { status: 413 })); req.destroy(); } });
-    req.on("aborted", () => fail(Object.assign(new Error("Upload interrupted"), { status: 400 })));
-    out.on("error", e => fail(e));
-    req.pipe(out);
-    out.on("finish", () => { if (!failed) resolve({ tmp, size: n }); });
-  });
+// stream an upload to <dir>/<name>.zip (temp file, renamed once it checks out). Written chunk by chunk with an fdatasync
+// every 32 MB: NFS dirty pages count in the container's memory cgroup, and a fast upload to a slower NAS got the sidecar OOM-killed.
+async function saveUpload(req, name) {
+  await fs.promises.mkdir(MC_PACK_DIR, { recursive: true });
+  const tmp = `${MC_PACK_DIR}/.${name}.${crypto.randomBytes(4).toString("hex")}.part`, fh = await fs.promises.open(tmp, "w");
+  let n = 0, unsynced = 0;
+  try {
+    for await (const c of req) {
+      n += c.length; if (n > MC_PACK_MAX) { req.destroy(); throw Object.assign(new Error("Pack too large (4 GB max)"), { status: 413 }); }
+      await fh.write(c); unsynced += c.length;
+      if (unsynced >= 32 * 1024 ** 2) { await fh.datasync(); unsynced = 0; }
+    }
+    if (!req.complete) throw Object.assign(new Error("Upload interrupted"), { status: 400 });
+    await fh.datasync(); await fh.close();
+    return { tmp, size: n };
+  } catch (e) { await fh.close().catch(() => {}); await fs.promises.rm(tmp, { force: true }); throw e; }
 }
 function parseServerPackSpec(f) {
   const loader = String(f.loader || "").toLowerCase(), mc = String(f.mc || "").trim(), loaderVersion = String(f.loaderVersion || "").trim();

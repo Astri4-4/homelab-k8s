@@ -83,7 +83,7 @@ spec:
             capabilities: { drop: [ALL] }
           resources:
             requests: { cpu: 10m, memory: 48Mi }
-            limits: { memory: 160Mi }   # scrypt (N=16384) prend ~16 Mo par hash
+            limits: { memory: 384Mi }   # scrypt (N=16384) ~16 Mo par hash ; marge pour le cache NFS pendant les envois de packs
           volumeMounts:
             - { name: api, mountPath: /app, readOnly: true }
             - { name: sa, mountPath: /var/run/secrets/tower-sa, readOnly: true }
