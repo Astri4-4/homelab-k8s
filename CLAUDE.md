@@ -190,8 +190,22 @@ anything pushed to master gets deployed. Comments in manifests are in French.
   a new server with the same name reuses it.
 - Backups: sidecar `itzg/mc-backup` (restic, every 30 min while someone plays, keep 2 days + 7 daily + 8 weekly) to the NAS NFS share
   `/mnt/Storage/minecraft-backups/<name>` (the nightly restic-truenas job copies it offsite). Restic password = secret `minecraft` key
-  `restic-password`: keep a copy outside the cluster. The old ATM10 server's tar backups (~148 GB, Nov 2026) are still in that share.
+  `restic-password`: keep a copy outside the cluster. Of the old ATM10 server's tar backups, only `atm10-20261119-215742.tar.zst` (5.8 GB)
+  is left in that share; the others (~136 GB) were deleted on the NAS on 2026-12-15 and remain only in older offsite snapshots.
 - mc-router debugging: `DEBUG=true` env shows StatefulSet ADD/UPDATE/DELETE and scale decisions; a missing StatefulSet mapping only logs at debug.
+
+## Offsite backup (restic-truenas)
+- CronJob `backup/restic-truenas` (`apps/backup-restic/`), every night at 03:00 UTC, pinned to talosmaster: restic over SFTP to a Hetzner
+  storage box (secret `restic-hetzner`: RESTIC_REPOSITORY, RESTIC_PASSWORD, ssh key + config). It backs up the NFS shares Musique, nextcloud,
+  immich and minecraft-backups as `/data/<share>`, host `truenas`, tag `nightly`; keeps 7 daily, 4 weekly, 6 monthly, then `check --read-data-subset=5%`.
+  Other shares (Jellyfin, Downloads, storage, Games…) are not backed up.
+- Alert `OffsiteBackupStale` (`apps/monitoring/backup-rules.yaml`, warning → Tower push): no successful run for 26 h. Default alerts miss a Job
+  whose pod never starts: with talosnode1 unplugged, Dec 12–13 2026 had no backup and nothing fired.
+- The snapshot size fell from 273 GiB (Dec 11) to 81 GiB (Dec 16) because data was deleted on the NAS, not because of a backup fault:
+  `immich/icloud` (57 GiB, between Dec 11 and 14) and the old ATM10 tars (Dec 15). Both are still in snapshot `8cf5f1df` (Dec 11, weekly,
+  until ~early Jan 2027) and the Nov 30 monthly `e10d108c` (until ~May 2027).
+- Inspect without locking: a pod with the `restic-hetzner` secret (envFrom + ssh key/config mounted at /root/.ssh), then
+  `restic --no-lock snapshots` / `ls --long <id>`. Job logs: `kubectl -n backup logs job/<name>` (3 last kept).
 
 ## Open items (as of 2026-12-04)
 - Verified 2026-12-04: pod logs from all 3 nodes, Talos logs from both home servers, all 12 Prometheus jobs up,

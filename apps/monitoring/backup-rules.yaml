@@ -1,0 +1,23 @@
+# Alerte si la sauvegarde offsite (CronJob backup/restic-truenas, chaque nuit à 3 h) n'a pas réussi depuis plus de 26 h.
+# Couvre aussi le cas où le pod ne démarre jamais (nœud absent, 12-13/12/2026) : aucune alerte par défaut ne le voit.
+# Le cas "absent" couvre un CronJob supprimé ou qui n'a encore jamais réussi.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: tower-backups
+  namespace: monitoring
+  labels: { release: monitoring }
+spec:
+  groups:
+    - name: tower-backups
+      rules:
+        - alert: OffsiteBackupStale
+          expr: |
+            time() - kube_cronjob_status_last_successful_time{namespace="backup", cronjob="restic-truenas"} > 26 * 3600
+            or
+            absent(kube_cronjob_status_last_successful_time{namespace="backup", cronjob="restic-truenas"})
+          for: 15m
+          labels: { severity: warning }
+          annotations:
+            summary: Offsite backup has not succeeded for over 26 h
+            description: 'CronJob backup/restic-truenas (nightly restic to the Hetzner storage box) has no successful run in the last 26 hours. Check: kubectl -n backup get jobs,pods'
