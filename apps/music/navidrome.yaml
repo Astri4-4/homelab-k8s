@@ -16,7 +16,7 @@ metadata:
   name: navidrome
   namespace: media
 spec:
-  replicas: 1
+  replicas: 0   # navidrome-data : seule réplique sur talosnode1, débranché (2026-12-11)
   strategy:
     type: Recreate
   selector:
@@ -28,7 +28,7 @@ spec:
         app: navidrome
     spec:
       nodeSelector:
-        kubernetes.io/hostname: talosnode1
+        kubernetes.io/hostname: talosmaster
       securityContext:
         runAsUser: 1000
         runAsGroup: 1000
