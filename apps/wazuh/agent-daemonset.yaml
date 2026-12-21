@@ -7,6 +7,9 @@ metadata:
 spec:
   selector:
     matchLabels: { app: wazuh-agent }
+  # un nœud NotReady (talosnode1) garde un pod indisponible à vie : avec maxUnavailable 1 la mise à jour ne passerait jamais
+  updateStrategy:
+    rollingUpdate: { maxUnavailable: 100% }
   template:
     metadata:
       labels: { app: wazuh-agent }
