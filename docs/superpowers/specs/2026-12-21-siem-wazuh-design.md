@@ -68,8 +68,8 @@ débloquer une IP) depuis Tower.
   - isoler / réintégrer un poste (scripts de réponse active custom par OS : ne laisse passer que le manager et le DNS) ;
   - tuer un processus (PID ou nom) ;
   - débloquer une IP (sur le poste et sur OPNsense).
-  Les scripts custom sont poussés aux agents via la config centralisée (`shared/agent.conf`) ; l'exécution de
-  commandes à distance doit être autorisée côté agent (`remote_commands`/`wazuh_command`).
+  Les scripts custom sont installés avec l'agent (la config centralisée `agent.conf` ne distribue pas de binaires dans
+  `active-response/bin`) ; la config centralisée porte le reste (localfile, Sysmon…).
 - **Installation des postes** : script / commande d'installation documentés par OS (variables `WAZUH_MANAGER`,
   mot de passe d'inscription, groupe `windows|macos|linux`). L'utilisateur l'exécute sur chaque poste.
 
