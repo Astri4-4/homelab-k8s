@@ -56,6 +56,8 @@ spec:
             capabilities: { add: ["SYS_CHROOT"] }
           volumeMounts:
             - { name: config, mountPath: /wazuh-config-mount/etc/ossec.conf, subPath: master.conf, readOnly: true }
+            # règles maison, copiées dans etc/rules au démarrage par l'image
+            - { name: config, mountPath: /wazuh-config-mount/etc/rules/kubernetes_audit.xml, subPath: kubernetes_audit.xml, readOnly: true }
             - { name: filebeat-certs, mountPath: /etc/ssl/root-ca.pem, subPath: root-ca.pem, readOnly: true }
             - { name: filebeat-certs, mountPath: /etc/ssl/filebeat.pem, subPath: filebeat.pem, readOnly: true }
             - { name: filebeat-certs, mountPath: /etc/ssl/filebeat.key, subPath: filebeat-key.pem, readOnly: true }

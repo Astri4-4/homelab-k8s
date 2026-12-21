@@ -17,7 +17,7 @@ configMapGenerator:
   - name: indexer-conf
     files: [conf/opensearch.yml]
   - name: wazuh-conf
-    files: [conf/master.conf]
+    files: [conf/master.conf, conf/rules/kubernetes_audit.xml]
   - name: dashboard-conf
     files: [conf/opensearch_dashboards.yml]
   - name: wazuh-agent-conf

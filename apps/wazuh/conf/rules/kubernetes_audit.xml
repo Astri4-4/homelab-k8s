@@ -1,0 +1,56 @@
+<!-- Audit de l'API Kubernetes (agents des nœuds, /var/log/audit/kube). Wazuh 4.14 n'a pas de règles pour ce format. -->
+<!-- Seule l'étape ResponseComplete compte (sinon chaque requête produit deux événements). -->
+<group name="kubernetes,audit,">
+  <rule id="100200" level="0">
+    <decoded_as>json</decoded_as>
+    <field name="kind">^Event$</field>
+    <field name="apiVersion">^audit.k8s.io</field>
+    <field name="stage">^ResponseComplete$</field>
+    <description>Kubernetes : événement d'audit</description>
+  </rule>
+
+  <rule id="100201" level="3">
+    <if_sid>100200</if_sid>
+    <field name="responseStatus.code">^403$</field>
+    <description>Kubernetes : requête refusée ($(user.username) $(verb) $(objectRef.resource))</description>
+  </rule>
+
+  <rule id="100202" level="10" frequency="20" timeframe="120">
+    <if_matched_sid>100201</if_matched_sid>
+    <same_field>user.username</same_field>
+    <description>Kubernetes : nombreuses requêtes refusées pour $(user.username)</description>
+  </rule>
+
+  <rule id="100203" level="8">
+    <if_sid>100200</if_sid>
+    <field name="impersonatedUser.username">\S</field>
+    <description>Kubernetes : $(user.username) agit en tant que $(impersonatedUser.username)</description>
+  </rule>
+
+  <rule id="100204" level="8">
+    <if_sid>100200</if_sid>
+    <field name="user.username">^system:anonymous$</field>
+    <description>Kubernetes : requête anonyme sur $(requestURI)</description>
+  </rule>
+
+  <!-- les sondes kubelet interrogent /readyz, /livez… sans authentification : normal -->
+  <rule id="100207" level="0">
+    <if_sid>100204</if_sid>
+    <field name="requestURI">^/readyz|^/livez|^/healthz|^/version</field>
+    <description>Kubernetes : sonde anonyme de santé</description>
+  </rule>
+
+  <rule id="100205" level="5">
+    <if_sid>100200</if_sid>
+    <field name="verb">^create$</field>
+    <field name="objectRef.subresource">^exec$|^attach$</field>
+    <description>Kubernetes : $(user.username) ouvre un shell dans $(objectRef.namespace)/$(objectRef.name)</description>
+  </rule>
+
+  <rule id="100206" level="6">
+    <if_sid>100200</if_sid>
+    <field name="verb">^create$|^update$|^patch$|^delete$</field>
+    <field name="objectRef.resource">^clusterrolebindings$|^rolebindings$|^clusterroles$</field>
+    <description>Kubernetes : $(user.username) modifie le RBAC ($(verb) $(objectRef.resource) $(objectRef.name))</description>
+  </rule>
+</group>
