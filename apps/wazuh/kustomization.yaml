@@ -21,7 +21,7 @@ configMapGenerator:
   - name: dashboard-conf
     files: [conf/opensearch_dashboards.yml]
   - name: wazuh-agent-conf
-    files: [conf/agent-node.conf]
+    files: [conf/agent-node.conf, conf/agent-keys.sh]
   - name: wazuh-setup
     files: [conf/setup.sh]
   - name: wazuh-groups

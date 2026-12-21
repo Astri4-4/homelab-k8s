@@ -30,12 +30,13 @@ spec:
           volumeMounts:
             - { name: conf, mountPath: /wazuh-config-mount/etc/ossec.conf, subPath: agent-node.conf, readOnly: true }
             - { name: varlog, mountPath: /host/var/log, readOnly: true }
-            # clé d'agent conservée sur le nœud : pas de réinscription (ni d'agent en double) à chaque redémarrage du pod
-            - { name: keys, mountPath: /var/ossec/etc/client.keys }
+            # clé d'agent conservée sur le nœud (lien posé par conf/agent-keys.sh) : pas de réinscription à chaque pod
+            - { name: keys, mountPath: /keys }
+            - { name: conf, mountPath: /entrypoint-scripts/keys.sh, subPath: agent-keys.sh, readOnly: true }
       volumes:
         - name: conf
           configMap: { name: wazuh-agent-conf }
         - name: varlog
           hostPath: { path: /var/log }
         - name: keys
-          hostPath: { path: /var/lib/wazuh-agent/client.keys, type: FileOrCreate }
+          hostPath: { path: /var/lib/wazuh-agent, type: DirectoryOrCreate }
