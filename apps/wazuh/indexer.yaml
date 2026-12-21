@@ -83,8 +83,11 @@ spec:
             - { containerPort: 9200, name: indexer-rest }
             - { containerPort: 9300, name: indexer-nodes }
   volumeClaimTemplates:
-    - metadata: { name: wazuh-indexer }
+    - apiVersion: v1
+      kind: PersistentVolumeClaim
+      metadata: { name: wazuh-indexer }
       spec:
         accessModes: [ReadWriteOnce]
         storageClassName: longhorn-single
+        volumeMode: Filesystem
         resources: { requests: { storage: 100Gi } }

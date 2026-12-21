@@ -7,7 +7,7 @@ anything pushed to master gets deployed. Comments in manifests are in French.
 - `talosmaster` 192.168.10.121: control plane, 16 CPU / 64 GB, GTX 1050 (GPU not labeled/used). talosctl endpoint.
 - `talosnode1` 192.168.10.120: worker, 12 CPU / 32 GB, RTX 4060 (time-sliced x4). Traefik runs here (hostNetwork). NAS workloads are pinned here.
 - `talos-wvd-ehu` 54.38.69.139: OVH remote worker. Longhorn has a disk there too, so 3-replica volumes replicate over the WAN.
-- Storage: Longhorn (`longhorn` SC, 3 replicas). Ingress: Traefik, hosts `*.home.sachaguerin.fr`.
+- Storage: Longhorn (`longhorn` SC, 3 replicas; `longhorn-single` = 1 replica, strict-local, for Wazuh). talosmaster Longhorn disk = SSD `/var/mnt/longhorn` (see Open items). Ingress: Traefik, hosts `*.home.sachaguerin.fr`.
 - DNS: no DNS server in the cluster (AdGuard removed 2026-12-04). The only local DNS is OPNsense Unbound (192.168.10.1):
   host override `*.home.sachaguerin.fr` → 192.168.10.120 (Traefik). The names are not in public DNS.
 - Talos node patches: `talos/patches/`, applied with `talosctl -n <ip> [-e 192.168.10.121] patch mc --patch @file`.
@@ -222,4 +222,9 @@ anything pushed to master gets deployed. Comments in manifests are in French.
 - 2026-12-04 ~06:50: control plane on talosmaster flapped (apiserver refused connections, controller-manager/scheduler restarting),
   etcd "apply request took too long" 300–900 ms, `sda` (system disk, etcd) ~78 % busy. Not investigated yet.
 - Not done: SMART disk metrics, Talos logs from the OVH node.
-- 2026-12-05: the talosmaster Longhorn disk holds 0 replicas (ES and Grafana volumes degraded, one Grafana replica unscheduled); not investigated.
+- 2026-12-05 → fixed 2026-12-21: the talosmaster Longhorn node had been evicted (`allowScheduling: false`, `evictionRequested: true`, live patch),
+  so it held 0 replicas. Its Longhorn disk was `/var/lib/longhorn` on `sda` (500 GB HDD shared with the system and etcd): re-enabling it made the
+  rebuilds stall etcd (fdatasync 2+ s), crash the apiserver and wedge the kubelet (needed `talosctl service kubelet restart`).
+  Now (live Longhorn node spec, not in git): disk `ssd` = `/var/mnt/longhorn/` (Crucial 1 TB SSD `sdd`, Talos UserVolumeConfig `longhorn`),
+  old HDD disk scheduling off + eviction requested. `concurrent-replica-rebuild-per-node-limit` lowered 5 → 1; put it back once the HDD disk is empty.
+  Never put Longhorn data back on `sda`.

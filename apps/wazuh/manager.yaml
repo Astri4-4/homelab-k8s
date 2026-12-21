@@ -92,8 +92,11 @@ spec:
             - name: WAZUH_CLUSTER_KEY
               valueFrom: { secretKeyRef: { name: wazuh-cluster-key, key: key } }
   volumeClaimTemplates:
-    - metadata: { name: wazuh-manager-master }
+    - apiVersion: v1
+      kind: PersistentVolumeClaim
+      metadata: { name: wazuh-manager-master }
       spec:
         accessModes: [ReadWriteOnce]
         storageClassName: longhorn-single
+        volumeMode: Filesystem
         resources: { requests: { storage: 20Gi } }
