@@ -1,0 +1,15 @@
+# Volumes Wazuh : 1 seule réplique, sur le disque du nœud qui fait tourner le pod (talosmaster).
+# Pas de réplication par le WAN vers OVH ; les archives 90 j vont sur le NAS (snapshots), pas ici.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: longhorn-single
+provisioner: driver.longhorn.io
+allowVolumeExpansion: true
+reclaimPolicy: Retain
+volumeBindingMode: WaitForFirstConsumer
+parameters:
+  numberOfReplicas: "1"
+  dataLocality: strict-local
+  staleReplicaTimeout: "30"
+  fsType: ext4

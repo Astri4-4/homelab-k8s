@@ -1,0 +1,78 @@
+# Dashboard Wazuh : https://wazuh.home.sachaguerin.fr (TLS Let's Encrypt via Traefik)
+apiVersion: v1
+kind: Service
+metadata:
+  name: wazuh-dashboard
+  labels: { app: wazuh-dashboard }
+spec:
+  selector: { app: wazuh-dashboard }
+  ports:
+    - { name: http, port: 5601, targetPort: 5601 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: wazuh-dashboard
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: wazuh-dashboard }
+  template:
+    metadata:
+      labels: { app: wazuh-dashboard }
+    spec:
+      nodeSelector: { kubernetes.io/hostname: talosmaster }
+      volumes:
+        - name: config
+          configMap: { name: dashboard-conf }
+        - name: indexer-certs
+          secret: { secretName: indexer-certs }
+      containers:
+        - name: wazuh-dashboard
+          image: wazuh/wazuh-dashboard:4.14.12
+          resources:
+            requests: { cpu: 100m, memory: 512Mi }
+            limits: { memory: 1Gi }
+          volumeMounts:
+            - { name: config, mountPath: /usr/share/wazuh-dashboard/config/opensearch_dashboards.yml, subPath: opensearch_dashboards.yml }
+            - { name: indexer-certs, mountPath: /usr/share/wazuh-dashboard/certs/root-ca.pem, subPath: root-ca.pem, readOnly: true }
+          ports:
+            - { containerPort: 5601, name: dashboard }
+          env:
+            - { name: INDEXER_URL, value: "https://indexer:9200" }
+            - name: INDEXER_USERNAME
+              valueFrom: { secretKeyRef: { name: indexer-cred, key: username } }
+            - name: INDEXER_PASSWORD
+              valueFrom: { secretKeyRef: { name: indexer-cred, key: password } }
+            - name: DASHBOARD_USERNAME
+              valueFrom: { secretKeyRef: { name: dashboard-cred, key: username } }
+            - name: DASHBOARD_PASSWORD
+              valueFrom: { secretKeyRef: { name: dashboard-cred, key: password } }
+            - { name: SERVER_SSL_ENABLED, value: "false" }
+            - { name: WAZUH_API_URL, value: "https://wazuh-manager" }
+            - name: API_USERNAME
+              valueFrom: { secretKeyRef: { name: wazuh-api-cred, key: username } }
+            - name: API_PASSWORD
+              valueFrom: { secretKeyRef: { name: wazuh-api-cred, key: password } }
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: wazuh-dashboard
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts: [wazuh.home.sachaguerin.fr]
+      secretName: wazuh-tls
+  rules:
+    - host: wazuh.home.sachaguerin.fr
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: wazuh-dashboard
+                port: { name: http }

@@ -1,0 +1,19 @@
+# SIEM Wazuh 4.14.12 (manifestes adaptés de wazuh/wazuh-kubernetes v4.14.12).
+# Pas la 5.0 : elle a retiré integratord, l'entrée syslog, les blocs <active-response> et PUT /active-response.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: wazuh
+resources:
+  - storageclass.yaml
+  - secrets.sealed.yaml
+  - indexer.yaml
+  - manager.yaml
+  - dashboard.yaml
+# le hash dans le nom redémarre les pods à chaque changement de config
+configMapGenerator:
+  - name: indexer-conf
+    files: [conf/opensearch.yml]
+  - name: wazuh-conf
+    files: [conf/master.conf]
+  - name: dashboard-conf
+    files: [conf/opensearch_dashboards.yml]
