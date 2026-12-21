@@ -37,6 +37,16 @@ spec:
             port: 9000
           metrics:
             port: 9101
+          # agents Wazuh (événements, inscription) et syslog TrueNAS → manager 514/udp (apps/wazuh/ingressroutes.yaml)
+          wazuh-agent:
+            port: 1514
+            protocol: TCP
+          wazuh-enroll:
+            port: 1515
+            protocol: TCP
+          wazuh-syslog:
+            port: 5516
+            protocol: UDP
         metrics:
           prometheus:
             entryPoint: metrics

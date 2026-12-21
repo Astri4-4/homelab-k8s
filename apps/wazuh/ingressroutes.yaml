@@ -1,0 +1,31 @@
+# Accès des agents depuis le LAN et le VPN : Traefik (hostNetwork sur talosmaster) relaie le TCP brut vers le manager.
+# HostSNI(`*`) : le trafic agent n'est pas du TLS avec SNI, Traefik ne fait que passer les octets.
+apiVersion: traefik.io/v1alpha1
+kind: IngressRouteTCP
+metadata:
+  name: wazuh-agent
+spec:
+  entryPoints: [wazuh-agent]
+  routes:
+    - match: HostSNI(`*`)
+      services: [{ name: wazuh-manager, port: 1514 }]
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRouteTCP
+metadata:
+  name: wazuh-enroll
+spec:
+  entryPoints: [wazuh-enroll]
+  routes:
+    - match: HostSNI(`*`)
+      services: [{ name: wazuh-manager, port: 1515 }]
+---
+# Syslog de TrueNAS (5516/udp sur 192.168.10.121) → manager 514/udp.
+apiVersion: traefik.io/v1alpha1
+kind: IngressRouteUDP
+metadata:
+  name: wazuh-syslog
+spec:
+  entryPoints: [wazuh-syslog]
+  routes:
+    - services: [{ name: wazuh-manager, port: 514 }]

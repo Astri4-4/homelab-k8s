@@ -9,6 +9,7 @@ resources:
   - indexer.yaml
   - manager.yaml
   - dashboard.yaml
+  - ingressroutes.yaml
 # le hash dans le nom redémarre les pods à chaque changement de config
 configMapGenerator:
   - name: indexer-conf
