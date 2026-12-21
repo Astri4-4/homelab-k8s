@@ -1,0 +1,41 @@
+# Agent Wazuh sur chaque nœud Talos (groupe servers) : logs des conteneurs + audit de l'API Kubernetes.
+# Les logs des services Talos restent dans l'ELK seulement (Talos n'a pas de fichiers de log à lire).
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: wazuh-agent
+spec:
+  selector:
+    matchLabels: { app: wazuh-agent }
+  template:
+    metadata:
+      labels: { app: wazuh-agent }
+    spec:
+      # sinon le Service wazuh-manager injecte WAZUH_MANAGER_PORT=tcp://…, que l'image prend pour le port
+      enableServiceLinks: false
+      tolerations: [{ operator: Exists }]
+      containers:
+        - name: agent
+          image: wazuh/wazuh-agent:4.14.12
+          resources:
+            requests: { cpu: 20m, memory: 64Mi }
+            limits: { memory: 512Mi }
+          env:
+            - name: WAZUH_AGENT_NAME
+              valueFrom: { fieldRef: { fieldPath: spec.nodeName } }
+            - { name: WAZUH_MANAGER_SERVER, value: wazuh-manager.wazuh.svc }
+            - { name: WAZUH_AGENT_GROUP, value: servers }
+            - name: WAZUH_REGISTRATION_PASSWORD
+              valueFrom: { secretKeyRef: { name: wazuh-authd-pass, key: authd.pass } }
+          volumeMounts:
+            - { name: conf, mountPath: /wazuh-config-mount/etc/ossec.conf, subPath: agent-node.conf, readOnly: true }
+            - { name: varlog, mountPath: /host/var/log, readOnly: true }
+            # clé d'agent conservée sur le nœud : pas de réinscription (ni d'agent en double) à chaque redémarrage du pod
+            - { name: keys, mountPath: /var/ossec/etc/client.keys }
+      volumes:
+        - name: conf
+          configMap: { name: wazuh-agent-conf }
+        - name: varlog
+          hostPath: { path: /var/log }
+        - name: keys
+          hostPath: { path: /var/lib/wazuh-agent/client.keys, type: FileOrCreate }

@@ -10,6 +10,8 @@ resources:
   - manager.yaml
   - dashboard.yaml
   - ingressroutes.yaml
+  - agent-daemonset.yaml
+  - setup-cronjob.yaml
 # le hash dans le nom redémarre les pods à chaque changement de config
 configMapGenerator:
   - name: indexer-conf
@@ -18,3 +20,9 @@ configMapGenerator:
     files: [conf/master.conf]
   - name: dashboard-conf
     files: [conf/opensearch_dashboards.yml]
+  - name: wazuh-agent-conf
+    files: [conf/agent-node.conf]
+  - name: wazuh-setup
+    files: [conf/setup.sh]
+  - name: wazuh-groups
+    files: [conf/groups/servers.conf]

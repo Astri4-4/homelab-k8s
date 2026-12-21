@@ -1,0 +1,39 @@
+# Réapplique toutes les heures la config Wazuh gérée par API (conf/setup.sh). CronJob plutôt qu'un hook PostSync :
+# les hooks restent bloqués sur la santé des Ingress dans Argo (cf. CLAUDE.md).
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: wazuh-setup
+spec:
+  schedule: "17 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        spec:
+          restartPolicy: Never
+          nodeSelector: { kubernetes.io/hostname: talosmaster }
+          containers:
+            - name: setup
+              image: curlimages/curl:8.17.0
+              command: [sh, /setup/setup.sh]
+              env:
+                - name: API_USER
+                  valueFrom: { secretKeyRef: { name: wazuh-api-cred, key: username } }
+                - name: API_PASS
+                  valueFrom: { secretKeyRef: { name: wazuh-api-cred, key: password } }
+                - name: IDX_USER
+                  valueFrom: { secretKeyRef: { name: indexer-cred, key: username } }
+                - name: IDX_PASS
+                  valueFrom: { secretKeyRef: { name: indexer-cred, key: password } }
+              volumeMounts:
+                - { name: setup, mountPath: /setup }
+                - { name: groups, mountPath: /groups }
+          volumes:
+            - name: setup
+              configMap: { name: wazuh-setup }
+            - name: groups
+              configMap: { name: wazuh-groups }
