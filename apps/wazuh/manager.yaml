@@ -46,6 +46,8 @@ spec:
           secret: { secretName: indexer-certs }
         - name: wazuh-authd-pass
           secret: { secretName: wazuh-authd-pass }
+        - name: integrations
+          configMap: { name: wazuh-integrations, defaultMode: 0755 }
       containers:
         - name: wazuh-manager
           image: wazuh/wazuh-manager:4.14.12
@@ -56,7 +58,9 @@ spec:
             capabilities: { add: ["SYS_CHROOT"] }
           volumeMounts:
             - { name: config, mountPath: /wazuh-config-mount/etc/ossec.conf, subPath: master.conf, readOnly: true }
-            # règles maison, copiées dans etc/rules au démarrage par l'image
+            # règles maison et intégration Alertmanager, copiées au démarrage par l'image (config-mount)
+            - { name: integrations, mountPath: /wazuh-config-mount/integrations/custom-alertmanager, subPath: custom-alertmanager, readOnly: true }
+            - { name: integrations, mountPath: /wazuh-config-mount/integrations/custom-alertmanager.py, subPath: custom-alertmanager.py, readOnly: true }
             - { name: config, mountPath: /wazuh-config-mount/etc/rules/kubernetes_audit.xml, subPath: kubernetes_audit.xml, readOnly: true }
             - { name: filebeat-certs, mountPath: /etc/ssl/root-ca.pem, subPath: root-ca.pem, readOnly: true }
             - { name: filebeat-certs, mountPath: /etc/ssl/filebeat.pem, subPath: filebeat.pem, readOnly: true }

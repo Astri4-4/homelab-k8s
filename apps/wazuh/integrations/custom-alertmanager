@@ -1,0 +1,4 @@
+#!/bin/sh
+# Lanceur standard des intégrations Wazuh : exécute custom-alertmanager.py avec le Python embarqué du manager.
+WAZUH_PATH="$(cd "$(dirname "$0")/.." && pwd -P)"
+exec "${WAZUH_PATH}/framework/python/bin/python3" "${WAZUH_PATH}/integrations/$(basename "$0").py" "$@"

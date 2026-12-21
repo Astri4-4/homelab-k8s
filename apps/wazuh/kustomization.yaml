@@ -26,3 +26,5 @@ configMapGenerator:
     files: [conf/setup.sh]
   - name: wazuh-groups
     files: [conf/groups/servers.conf]
+  - name: wazuh-integrations
+    files: [integrations/custom-alertmanager, integrations/custom-alertmanager.py]
