@@ -102,4 +102,6 @@ spec:
         accessModes: [ReadWriteOnce]
         storageClassName: longhorn-single
         volumeMode: Filesystem
+        # 50Gi en vrai (PVC agrandi à la main le 2026-12-21 : base CVE ~13 Go qui double à la mise à jour).
+        # Le modèle d'un StatefulSet ne peut pas changer : agrandir avec kubectl patch pvc, pas ici.
         resources: { requests: { storage: 20Gi } }

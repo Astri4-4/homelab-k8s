@@ -1,0 +1,30 @@
+# Wazuh : disques qui se remplissent. Indexer : l'ISM supprime à 7 j, mais un afflux d'événements peut aller plus vite.
+# Manager : la base CVE de la détection de vulnérabilités pèse ~13 Go et double pendant ses mises à jour.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: wazuh
+  namespace: monitoring
+  labels: { release: monitoring }
+spec:
+  groups:
+    - name: wazuh
+      rules:
+        - alert: WazuhIndexerDiskFull
+          expr: |
+            kubelet_volume_stats_used_bytes{namespace="wazuh", persistentvolumeclaim="wazuh-indexer-wazuh-indexer-0"}
+              / kubelet_volume_stats_capacity_bytes{namespace="wazuh", persistentvolumeclaim="wazuh-indexer-wazuh-indexer-0"} > 0.8
+          for: 15m
+          labels: { severity: warning }
+          annotations:
+            summary: Wazuh indexer disk over 80 %
+            description: 'PVC wazuh/wazuh-indexer-wazuh-indexer-0 is {{ $value | humanizePercentage }} full. ISM deletes indices after 7 days; check the event rate or shorten the policy wazuh-7d.'
+        - alert: WazuhManagerDiskFull
+          expr: |
+            kubelet_volume_stats_used_bytes{namespace="wazuh", persistentvolumeclaim="wazuh-manager-master-wazuh-manager-master-0"}
+              / kubelet_volume_stats_capacity_bytes{namespace="wazuh", persistentvolumeclaim="wazuh-manager-master-wazuh-manager-master-0"} > 0.85
+          for: 15m
+          labels: { severity: warning }
+          annotations:
+            summary: Wazuh manager disk over 85 %
+            description: 'PVC wazuh/wazuh-manager-master-wazuh-manager-master-0 is {{ $value | humanizePercentage }} full (vulnerability feed in queue/vd). Expand the PVC (kubectl patch pvc, Longhorn expands online).'
