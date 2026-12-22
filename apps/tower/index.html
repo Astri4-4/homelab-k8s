@@ -293,7 +293,7 @@
     <h2 id="h-sec">Security <span class="meta" id="sec-count"></span></h2>
     <div class="panel">
       <div class="scroll" style="max-height:360px"><table id="sec-agents"></table></div>
-      <div class="chart-head" style="margin-top:14px"><h3>Alerts · last 24 h, level 7 and up</h3></div>
+      <div class="chart-head" style="margin-top:14px"><h3 id="sec-title">Alerts</h3><select id="sec-agent" aria-label="Show the alerts of"><option value="">All agents</option></select></div>
       <div class="scroll" style="max-height:360px"><table id="sec-alerts"></table></div>
       <div class="meta" style="margin-top:8px">Isolate cuts a machine off the network except Wazuh and DNS, and lifts itself after 8 h. An action is sent to the agent; its result is in the agent's active-responses log, visible in <a href="https://wazuh.home.sachaguerin.fr" target="_blank" rel="noopener">Wazuh</a>.</div>
     </div>
@@ -1409,13 +1409,21 @@ function askText(title, detail, label, okLabel) {
   });
 }
 async function loadSecurity() {
-  try { state.sec = await api("security"); }
+  const agent = state.secAgent || "";
+  try { const r = await api(`security${agent ? `?agent=${encodeURIComponent(agent)}` : ""}`); if (agent !== (state.secAgent || "")) return; state.sec = r; }   // the choice changed meanwhile
   catch (e) { $("#sec-agents").replaceChildren(el("caption", { className: "err-banner", textContent: `Cannot read Wazuh: ${e.message}` })); throw e; }
   renderSecurity();
 }
+const pickAgent = name => { state.secAgent = name; $("#sec-agent").value = name; loadSecurity().catch(e => toast(e.message)); };
+$("#sec-agent").onchange = e => pickAgent(e.target.value);
 function renderSecurity() {
   const { configured, agents, alerts, alertsError } = state.sec;
   $("#sec-count").textContent = configured ? `· ${agents.filter(a => a.status === "active").length}/${agents.length} agents online` : "";
+  $("#sec-title").textContent = state.secAgent ? `Alerts of ${state.secAgent} · last 24 h, level 3 and up` : "Alerts · last 24 h, level 7 and up";
+  const sel = $("#sec-agent"), names = agents.map(a => a.name);
+  if ([...sel.options].slice(1).map(o => o.value).join() !== names.join())   // an open menu survives the refresh
+    sel.replaceChildren(el("option", { value: "", textContent: "All agents" }), ...names.map(n => el("option", { value: n, textContent: n })));
+  $("#sec-agent").value = state.secAgent || "";
   const post = (x, label, body) => act(x, label, () => api("security/action", "POST", body));
   const btn = (text, title, fn, cls) => { const x = el("button", { textContent: text, title, className: cls || "", ariaLabel: title }); x.onclick = () => fn(x); return x; };
   table($("#sec-agents"), [["Agent"], ["System"], ["Group"], ["Status"], ["Last seen"], ["Critical", "num"], ["Warning", "num"], ["Actions", "num"]], agents.map(a => {
@@ -1428,6 +1436,8 @@ function renderSecurity() {
     const tr = el("tr", {}, el("td", { textContent: a.name }), el("td", { textContent: a.os || "–" }), el("td", { textContent: a.group.join(", ") || "–" }), statusTd(on ? "good" : "warning", on ? "Online" : a.status.replace("_", " ")),
       el("td", { textContent: a.lastSeen ? fmtAge(a.lastSeen) : "–" }), el("td", { className: "num", textContent: a.counts.critical }), el("td", { className: "num", textContent: a.counts.warning }), td);
     if (!on) tr.style.opacity = ".6";
+    tr.className = "click"; tr.title = `Show the alerts of ${a.name}`;
+    tr.onclick = e => { if (!e.target.closest("button")) pickAgent(state.secAgent === a.name ? "" : a.name); };
     return tr;
   }), configured ? "No agent enrolled" : "Wazuh is not configured (secret tower-wazuh)");
   table($("#sec-alerts"), [["Time"], ["Agent"], ["Level"], ["Rule"], ["Source IP"], ["Actions", "num"]], alerts.map(h => {
@@ -1435,7 +1445,7 @@ function renderSecurity() {
     // the machine that raised the alert is the one that blocked the address, and OPNsense may have too
     if (h.srcip) for (const a of agents.filter(a => a.status === "active" && a.actions.includes("unblock") && (a.name === h.agent || a.group.includes("opnsense"))))
       td.append(btn(`Unblock on ${a.name}`, `Unblock ${h.srcip} on ${a.name}`, async x => { if (await ask(`Unblock ${h.srcip} on ${a.name}?`, "Removes the automatic block (it also ends by itself after 1 h).", "Unblock")) post(x, `Unblock ${h.srcip}`, { action: "unblock", agent: a.id, arg: h.srcip }); }));
-    return [el("td", { textContent: h.time ? new Date(h.time).toLocaleString() : "–" }), h.agent, statusTd(h.level >= 12 ? "critical" : "warning", String(h.level)), el("td", { className: "trunc", textContent: `${h.rule} · ${h.description}`, title: h.description }), h.srcip, td];
+    return [el("td", { textContent: h.time ? new Date(h.time).toLocaleString() : "–" }), h.agent, h.level >= 7 ? statusTd(h.level >= 12 ? "critical" : "warning", String(h.level)) : el("td", { textContent: h.level }), el("td", { className: "trunc", textContent: `${h.rule} · ${h.description}`, title: h.description }), h.srcip, td];
   }), alertsError ? `Cannot read the alerts: ${alertsError}` : "No alert in the last 24 h");
 }
 

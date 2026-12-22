@@ -241,7 +241,7 @@ const WZ = { api: process.env.WAZUH_API_URL || "https://wazuh-manager.wazuh.svc:
   indexer: process.env.WAZUH_INDEXER_URL || "https://indexer.wazuh.svc:9200", idxUser: process.env.WAZUH_INDEXER_USER || "", idxPassword: process.env.WAZUH_INDEXER_PASSWORD || "" };
 const OPN_DROP_ALIAS = process.env.OPNSENSE_DROP_ALIAS || "__wazuh_agent_drop";
 const SEC_ACTIONS = { isolate: "tower-isolate", release: "tower-release", kill: "tower-kill", unblock: "tower-unblock" };
-const SEC_LEVEL = 7, SEC_CRITICAL = 12;
+const SEC_LEVEL = 7, SEC_CRITICAL = 12, SEC_AGENT_LEVEL = 3;   // one agent alone: show the quieter alerts too
 const agentGroups = a => [].concat(a.group || []);
 // which actions Tower offers for an agent: nodes are detection only, OPNsense can only unblock
 const agentActions = a => agentGroups(a).includes("servers") ? [] : agentGroups(a).includes("opnsense") ? ["unblock"] : Object.keys(SEC_ACTIONS);
@@ -251,7 +251,8 @@ function securityView(agents = [], alerts = [], now = Date.now(), counts = null)
   const count = name => counts ? counts[name] || { critical: 0, warning: 0 } : { critical: al.filter(x => x.agent === name && x.level >= SEC_CRITICAL).length, warning: al.filter(x => x.agent === name && x.level < SEC_CRITICAL).length };
   return {
     agents: agents.map(a => { const t = Date.parse(a.lastKeepAlive || "");
-      return { id: a.id, name: a.name, os: a.os?.name || null, group: agentGroups(a), status: a.status, lastSeen: Number.isFinite(t) ? Math.min(t, now) : null, counts: count(a.name), actions: agentActions(a) }; })
+      return { id: a.id, name: a.name, os: agentGroups(a).includes("servers") ? null : a.os?.name || null,   // servers: the agent runs in a container, its OS is not the machine's
+         group: agentGroups(a), status: a.status, lastSeen: Number.isFinite(t) ? Math.min(t, now) : null, counts: count(a.name), actions: agentActions(a) }; })
       .sort((a, b) => (b.status === "active") - (a.status === "active") || String(a.name).localeCompare(String(b.name))),
     alerts: al };
 }
@@ -296,15 +297,19 @@ async function wazuhApi(method, path, body) {
   }
 }
 const wazuhAgents = async () => (await wazuhApi("GET", "/agents?select=id,name,os.name,os.platform,group,status,lastKeepAlive&q=id!=000&limit=500")).affected_items;
-async function securityStatus() {
+function securitySearch(agent) {
+  const level = gte => ({ range: { "rule.level": { gte } } });
+  return { size: 50, sort: [{ timestamp: "desc" }], _source: ["@timestamp", "timestamp", "agent.name", "rule.id", "rule.level", "rule.description", "data.srcip"],
+    query: { bool: { filter: [{ range: { timestamp: { gte: "now-24h" } } }, level(agent ? SEC_AGENT_LEVEL : SEC_LEVEL)] } },
+    ...(agent ? { post_filter: { term: { "agent.name": agent } } } : {}),   // after the counts: they stay those of every agent
+    aggs: { agents: { terms: { field: "agent.name", size: 200 }, aggs: { critical: { filter: level(SEC_CRITICAL) }, listed: { filter: level(SEC_LEVEL) } } } } };
+}
+async function securityStatus(agent) {
   if (!WZ.user || !WZ.password) return { configured: false, agents: [], alerts: [] };
-  const search = { size: 50, sort: [{ timestamp: "desc" }], _source: ["@timestamp", "timestamp", "agent.name", "rule.id", "rule.level", "rule.description", "data.srcip"],
-    query: { bool: { filter: [{ range: { timestamp: { gte: "now-24h" } } }, { range: { "rule.level": { gte: SEC_LEVEL } } }] } },
-    aggs: { agents: { terms: { field: "agent.name", size: 200 }, aggs: { critical: { filter: { range: { "rule.level": { gte: SEC_CRITICAL } } } } } } } };
   // the agent list stays useful when the indexer is down
-  const [agents, found] = await Promise.all([wazuhAgents(), wzRequest(WZ.indexer, "POST", "/wazuh-alerts-*/_search?ignore_unavailable=true", basic(WZ.idxUser, WZ.idxPassword), search).catch(e => ({ status: 502, error: e.message }))]);
+  const [agents, found] = await Promise.all([wazuhAgents(), wzRequest(WZ.indexer, "POST", "/wazuh-alerts-*/_search?ignore_unavailable=true", basic(WZ.idxUser, WZ.idxPassword), securitySearch(agent)).catch(e => ({ status: 502, error: e.message }))]);
   const ok = found.status === 200 && found.json;
-  const counts = ok ? Object.fromEntries((found.json.aggregations?.agents.buckets || []).map(b => [b.key, { critical: b.critical.doc_count, warning: b.doc_count - b.critical.doc_count }])) : null;
+  const counts = ok ? Object.fromEntries((found.json.aggregations?.agents.buckets || []).map(b => [b.key, { critical: b.critical.doc_count, warning: b.listed.doc_count - b.critical.doc_count }])) : null;
   return { configured: true, ...securityView(agents, ok ? found.json.hits.hits.map(h => h._source) : [], Date.now(), counts), ...(ok ? {} : { alertsError: found.error || `indexer answered ${found.status}` }) };
 }
 async function securityAction(who, body) {
@@ -1110,7 +1115,7 @@ async function route(req, res) {
   const admin = () => { if (who.role !== "admin") throw Object.assign(new Error("Admin only"), { status: 403 }); };
 
   if (parts[0] === "security") {
-    if (m === "GET" && parts.length === 1) return send(res, 200, await securityStatus());
+    if (m === "GET" && parts.length === 1) return send(res, 200, await securityStatus((url.searchParams.get("agent") || "").slice(0, 128)));
     if (m === "POST" && parts[1] === "action" && parts.length === 2) { await securityAction(who, await readBody(req)); return send(res, 200, {}); }
   }
   if (parts[0] === "me" && m === "GET") return send(res, 200, { user: who.user, role: who.role });
@@ -1490,4 +1495,4 @@ if (require.main === module) {
     if (!res.headersSent) send(res, e.status || 500, { error: e.message });
   })).listen(8081, "127.0.0.1", () => console.log(JSON.stringify({ "log.level": "info", message: "tower api listening on 127.0.0.1:8081" })));
 }
-module.exports = { securityView, validateSecurityAction, parsePack, resticJob, restoreScript, inspectWorld, worldImportInit, detectServerPack, inspectServerPack, parseServerPackSpec, javaFor, parsePlayers, buildMinecraft, mcContainer, rconPacket, rconParse, parseList, mcView, vpnView, apnsJwt, apnsPayload, apnsDead, storageView, backingOf, encryptPush, vapidAuth, newVapid, validSubscription, alertMessage, actionMessage, moveBlockers, describePod, isRWO, hashPassword, checkPassword, signSession, verifySession, parseCookies, validateSignup, buildWorkload, summarize, safeEqual };
+module.exports = { securityView, securitySearch, validateSecurityAction, parsePack, resticJob, restoreScript, inspectWorld, worldImportInit, detectServerPack, inspectServerPack, parseServerPackSpec, javaFor, parsePlayers, buildMinecraft, mcContainer, rconPacket, rconParse, parseList, mcView, vpnView, apnsJwt, apnsPayload, apnsDead, storageView, backingOf, encryptPush, vapidAuth, newVapid, validSubscription, alertMessage, actionMessage, moveBlockers, describePod, isRWO, hashPassword, checkPassword, signSession, verifySession, parseCookies, validateSignup, buildWorkload, summarize, safeEqual };

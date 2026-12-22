@@ -304,6 +304,11 @@ assert.strictEqual(A.mcView(sts(1, 0), {}, null, { data: { whitelist: "Steve,Ale
   assert.strictEqual(s.agents.at(-1).name, "mac", "offline agents last");
   assert.deepStrictEqual(s.agents.find(a => a.name === "talosmaster").actions, []);
   assert.deepStrictEqual(A.securityView(ag, [hit], now, { laptop: { critical: 7, warning: 3 } }).agents.find(a => a.name === "laptop").counts, { critical: 7, warning: 3 }, "totals beat the 50 listed");
+  assert.strictEqual(A.securitySearch().post_filter, undefined);
+  assert.deepStrictEqual(A.securitySearch("truenas").post_filter, { term: { "agent.name": "truenas" } });
+  assert.strictEqual(A.securitySearch().query.bool.filter[1].range["rule.level"].gte, 7);
+  assert.strictEqual(A.securitySearch("truenas").query.bool.filter[1].range["rule.level"].gte, 3);
+  assert.strictEqual(A.securityView([{ name: "truenas", group: ["servers"], os: { name: "Amazon Linux" } }]).agents[0].os, null, "container OS is not the machine's");
   assert.match(A.actionMessage("astria", "security-kill", "laptop", { arg: "4242" }).body, /laptop: 4242, by astria/);
 }
 console.log("api.test OK");
