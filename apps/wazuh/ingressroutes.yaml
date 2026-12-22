@@ -20,7 +20,7 @@ spec:
     - match: HostSNI(`*`)
       services: [{ name: wazuh-manager, port: 1515 }]
 ---
-# Syslog de TrueNAS (5516/udp sur 192.168.10.121) → manager 514/udp.
+# Syslog de TrueNAS (5516/udp sur 192.168.10.121) → agent « truenas » (agent-truenas.yaml).
 apiVersion: traefik.io/v1alpha1
 kind: IngressRouteUDP
 metadata:
@@ -28,4 +28,4 @@ metadata:
 spec:
   entryPoints: [wazuh-syslog]
   routes:
-    - services: [{ name: wazuh-manager, port: 514 }]
+    - services: [{ name: truenas-syslog, port: 514 }]

@@ -197,8 +197,9 @@ anything pushed to master gets deployed. Comments in manifests are in French.
 ## SIEM Wazuh (`apps/wazuh/`, since 2026-12-21)
 - Wazuh 4.14.12 (not 5.0: it dropped integratord, syslog input and custom active response). One manager, one indexer, dashboard, all on talosmaster.
   Dashboard https://wazuh.home.sachaguerin.fr, user `admin`, password: `kubectl -n wazuh get secret indexer-cred -o jsonpath='{.data.password}' | base64 -d`.
-- Agents reach the manager through Traefik on 192.168.10.121: 1514/tcp events, 1515/tcp enrolment (password: secret `wazuh-authd-pass`), 5516/udp TrueNAS syslog
-  (sidecar `syslog-relay` turns RFC 5424 into RFC 3164: Wazuh has no decoder for 5424, so no rule would match).
+- Agents reach the manager through Traefik on 192.168.10.121: 1514/tcp events, 1515/tcp enrolment (password: secret `wazuh-authd-pass`), 5516/udp TrueNAS syslog.
+- Agent `truenas` = Deployment `wazuh-agent-truenas` in the cluster, nothing on the NAS: `syslog-relay` turns RFC 5424 into RFC 3164 (Wazuh has no decoder
+  for 5424, so no rule would match) and the agent reads the file. Its status is the pod's, not the NAS's.
   Traefik replaces the source address, so the manager sees pod IPs. Endpoints: `apps/wazuh/endpoints/README.md`.
 - Talos nodes: DaemonSet `wazuh-agent`, group `servers`, container logs + Kubernetes audit, detection only. Talos service logs stay in the ELK.
 - CronJob `wazuh-setup` (hourly, `conf/setup.sh`): groups, ISM policy `wazuh-7d`, Tower's limited accounts, alert `WazuhIndexerSyncFailed`.

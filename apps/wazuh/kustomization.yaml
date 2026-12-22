@@ -12,6 +12,7 @@ resources:
   - dashboard.yaml
   - ingressroutes.yaml
   - agent-daemonset.yaml
+  - agent-truenas.yaml
   - setup-cronjob.yaml
   - archive.yaml
 # le hash dans le nom redémarre les pods à chaque changement de config
@@ -19,11 +20,13 @@ configMapGenerator:
   - name: indexer-conf
     files: [conf/opensearch.yml]
   - name: wazuh-conf
-    files: [conf/master.conf, conf/rules/kubernetes_audit.xml, conf/syslog-relay.py]
+    files: [conf/master.conf, conf/rules/kubernetes_audit.xml]
   - name: dashboard-conf
     files: [conf/opensearch_dashboards.yml]
   - name: wazuh-agent-conf
     files: [conf/agent-node.conf, conf/agent-keys.sh, conf/agent-keysync.sh]
+  - name: wazuh-truenas-conf
+    files: [conf/agent-truenas.conf, conf/syslog-relay.py, conf/agent-keys.sh, conf/agent-keysync.sh]
   - name: wazuh-setup
     files: [conf/setup.sh]
   - name: wazuh-groups

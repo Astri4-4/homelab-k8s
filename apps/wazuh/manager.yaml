@@ -10,7 +10,7 @@ spec:
   ports:
     - { name: cluster, port: 1516, targetPort: 1516 }
 ---
-# Agents (1514 événements, 1515 inscription), API (55000), syslog TrueNAS (514/udp). Exposé hors cluster par Traefik (IngressRouteTCP).
+# Agents (1514 événements, 1515 inscription), API (55000). Exposé hors cluster par Traefik (IngressRouteTCP).
 apiVersion: v1
 kind: Service
 metadata:
@@ -22,7 +22,6 @@ spec:
     - { name: agents-events, port: 1514, targetPort: 1514 }
     - { name: registration, port: 1515, targetPort: 1515 }
     - { name: api, port: 55000, targetPort: 55000 }
-    - { name: syslog, port: 514, targetPort: 5140, protocol: UDP }   # conteneur syslog-relay
 ---
 apiVersion: apps/v1
 kind: StatefulSet
@@ -99,24 +98,6 @@ spec:
               valueFrom: { secretKeyRef: { name: wazuh-api-cred, key: password } }
             - name: WAZUH_CLUSTER_KEY
               valueFrom: { secretKeyRef: { name: wazuh-cluster-key, key: key } }
-        # TrueNAS écrit en RFC 5424, que Wazuh ne décode pas : conversion en RFC 3164 (conf/syslog-relay.py).
-        # Même image que le manager : elle a python3 et est déjà sur le nœud.
-        - name: syslog-relay
-          image: wazuh/wazuh-manager:4.14.12
-          command: [/usr/bin/python3, /relay/syslog-relay.py]
-          resources:
-            requests: { cpu: 5m, memory: 16Mi }
-            limits: { memory: 64Mi }
-          securityContext:
-            runAsNonRoot: true
-            runAsUser: 999
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities: { drop: [ALL] }
-          volumeMounts:
-            - { name: config, mountPath: /relay/syslog-relay.py, subPath: syslog-relay.py, readOnly: true }
-          ports:
-            - { containerPort: 5140, name: syslog, protocol: UDP }
   volumeClaimTemplates:
     - apiVersion: v1
       kind: PersistentVolumeClaim

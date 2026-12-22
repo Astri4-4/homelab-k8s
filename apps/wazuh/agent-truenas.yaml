@@ -1,0 +1,70 @@
+# Agent Wazuh « truenas » : donne au NAS sa propre ligne et ses propres alertes, sans rien installer dessus.
+# TrueNAS → 192.168.10.121:5516/udp → Traefik → syslog-relay (RFC 5424 → 3164) → /logs/truenas.log → agent.
+# « Online » veut dire que ce pod tourne, pas que le NAS est allumé (ça, c'est node_exporter qui le dit).
+apiVersion: v1
+kind: Service
+metadata:
+  name: truenas-syslog
+spec:
+  selector: { app: wazuh-agent-truenas }
+  ports:
+    - { name: syslog, port: 514, targetPort: 5140, protocol: UDP }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: wazuh-agent-truenas
+spec:
+  replicas: 1
+  strategy: { type: Recreate }   # deux pods auraient la même clé d'agent
+  selector:
+    matchLabels: { app: wazuh-agent-truenas }
+  template:
+    metadata:
+      labels: { app: wazuh-agent-truenas }
+    spec:
+      nodeSelector: { kubernetes.io/hostname: talosmaster }   # la clé d'agent est sur ce nœud
+      enableServiceLinks: false   # comme agent-daemonset.yaml
+      automountServiceAccountToken: false
+      containers:
+        - name: agent
+          image: wazuh/wazuh-agent:4.14.12
+          resources:
+            requests: { cpu: 10m, memory: 64Mi }
+            limits: { memory: 256Mi }
+          env:
+            - { name: WAZUH_AGENT_NAME, value: truenas }
+            - { name: WAZUH_MANAGER_SERVER, value: wazuh-manager.wazuh.svc }
+            - { name: WAZUH_AGENT_GROUP, value: servers }   # détection seulement
+            - name: WAZUH_REGISTRATION_PASSWORD
+              valueFrom: { secretKeyRef: { name: wazuh-authd-pass, key: authd.pass } }
+          volumeMounts:
+            - { name: conf, mountPath: /wazuh-config-mount/etc/ossec.conf, subPath: agent-truenas.conf, readOnly: true }
+            - { name: logs, mountPath: /logs, readOnly: true }
+            - { name: keys, mountPath: /keys }
+            - { name: conf, mountPath: /entrypoint-scripts/keys.sh, subPath: agent-keys.sh, readOnly: true }
+            - { name: conf, mountPath: /etc/services.d/keysync/run, subPath: agent-keysync.sh, readOnly: true }
+        - name: syslog-relay
+          image: wazuh/wazuh-manager:4.14.12   # a python3, et déjà sur le nœud
+          command: [/usr/bin/python3, /relay/syslog-relay.py]
+          resources:
+            requests: { cpu: 5m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 999
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: conf, mountPath: /relay/syslog-relay.py, subPath: syslog-relay.py, readOnly: true }
+            - { name: logs, mountPath: /logs }
+          ports:
+            - { containerPort: 5140, name: syslog, protocol: UDP }
+      volumes:
+        - name: conf
+          configMap: { name: wazuh-truenas-conf, defaultMode: 0755 }
+        - name: logs
+          emptyDir: { sizeLimit: 100Mi }
+        - name: keys
+          hostPath: { path: /var/lib/wazuh-agent-truenas, type: DirectoryOrCreate }
