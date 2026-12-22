@@ -15,7 +15,7 @@ for f in /groups/*.conf; do
   echo "groupe $g : ok"
 done
 
-# Rétention des index chauds : 7 jours (wazuh-alerts-*, wazuh-archives-*). Snapshots 90 j sur le NAS : pas encore en place (partage à créer).
+# Rétention des index chauds : 7 jours (wazuh-alerts-*, wazuh-archives-*). Les snapshots 90 j sont sur le NAS (dépôt nas).
 idx() { curl -sk -u "$IDX_USER:$IDX_PASS" -H 'Content-Type: application/json' "$@"; }
 # un mot de passe refusé doit faire échouer le Job (401 n'est pas 404 : il passait inaperçu)
 idx -f "$IDX/_plugins/_security/authinfo" >/dev/null || { echo "indexer : connexion refusée"; exit 1; }
@@ -32,6 +32,25 @@ fi
 # index créés avant la politique (ism_template ne vaut que pour les nouveaux) ; déjà gérés = ignorés
 idx -X POST "$IDX/_plugins/_ism/add/wazuh-alerts-*,wazuh-archives-*" -d '{"policy_id":"wazuh-7d"}' >/dev/null
 echo "ISM : ok"
+
+# Snapshots : chaque nuit à 2 h vers le NAS, gardés 90 jours. Un premier est pris tout de suite.
+alert() { curl -sf -H 'Content-Type: application/json' "$AM" -d "[{\"labels\":{\"alertname\":\"$1\",\"severity\":\"warning\",\"namespace\":\"wazuh\"},\"annotations\":{\"summary\":\"$2\"},\"endsAt\":\"$(date -u -d "@$(($(date +%s) + 7200))" +%Y-%m-%dT%H:%M:%SZ)\"}]"; }
+if ! idx -f -X PUT "$IDX/_snapshot/nas" -d '{"type":"fs","settings":{"location":"/mnt/archive/snapshots","compress":true}}' >/dev/null; then
+  echo "dépôt nas : inaccessible"; alert WazuhSnapshotFailed "Wazuh snapshot repository on the NAS is not writable"
+else
+  if [ "$(idx -o /dev/null -w '%{http_code}' "$IDX/_plugins/_sm/policies/nightly")" = 404 ]; then
+    idx -f -X POST "$IDX/_plugins/_sm/policies/nightly" -d '{"description":"Wazuh vers le NAS, 90 jours",
+      "creation":{"schedule":{"cron":{"expression":"0 2 * * *","timezone":"Europe/Paris"}},"time_limit":"1h"},
+      "deletion":{"schedule":{"cron":{"expression":"0 4 * * *","timezone":"Europe/Paris"}},"condition":{"max_age":"90d","min_count":7},"time_limit":"1h"},
+      "snapshot_config":{"repository":"nas","indices":"wazuh-alerts-*,wazuh-archives-*","ignore_unavailable":true,"include_global_state":false}}' >/dev/null
+    idx -f -X PUT "$IDX/_snapshot/nas/initial-$(date +%s)" -d '{"indices":"wazuh-alerts-*,wazuh-archives-*","ignore_unavailable":true,"include_global_state":false}' >/dev/null
+    echo "snapshots : politique créée"
+  fi
+  # dernier snapshot réussi depuis plus de 26 h
+  ok=$(idx -f "$IDX/_cat/snapshots/nas?h=status,end_epoch" | awk '$1=="SUCCESS" && $2>m {m=$2} END {print m+0}')
+  run=$(idx -f "$IDX/_cat/snapshots/nas?h=status" | grep -c IN_PROGRESS || true)
+  if [ "$run" = 0 ] && [ $(($(date +%s) - ok)) -gt 93600 ]; then echo "snapshots : en retard"; alert WazuhSnapshotFailed "No successful Wazuh snapshot for over 26 h"; else echo "snapshots : ok"; fi
+fi
 
 # Comptes de Tower (secret tower-wazuh) : lire les agents, envoyer une réponse active, lire les alertes. Rien d'autre.
 # Refaits seulement si la connexion échoue : changer un mot de passe révoque les jetons en cours.

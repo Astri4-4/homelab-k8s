@@ -41,6 +41,8 @@ spec:
           secret: { secretName: indexer-certs, defaultMode: 0600 }
         - name: indexer-users
           secret: { secretName: indexer-users, defaultMode: 0600 }
+        - name: archive
+          persistentVolumeClaim: { claimName: wazuh-archive }
         - name: indexer-conf
           configMap: { name: indexer-conf, defaultMode: 0600 }
       initContainers:
@@ -72,6 +74,7 @@ spec:
             capabilities: { add: ["SYS_CHROOT"] }
           volumeMounts:
             - { name: wazuh-indexer, mountPath: /var/lib/wazuh-indexer }
+            - { name: archive, mountPath: /mnt/archive/snapshots, subPath: snapshots }
             - { name: indexer-certs, mountPath: /usr/share/wazuh-indexer/config/certs/node-key.pem, subPath: node-key.pem, readOnly: true }
             - { name: indexer-certs, mountPath: /usr/share/wazuh-indexer/config/certs/node.pem, subPath: node.pem, readOnly: true }
             - { name: indexer-certs, mountPath: /usr/share/wazuh-indexer/config/certs/root-ca.pem, subPath: root-ca.pem, readOnly: true }

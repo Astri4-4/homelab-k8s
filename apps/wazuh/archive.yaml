@@ -1,0 +1,70 @@
+# Archives 90 jours sur le NAS : export NFS 192.168.10.33:/mnt/Storage/wazuh-archive, avec les dossiers
+#   snapshots/ (uid 1000, indexer) et manager/ (uid 999, wazuh).
+# Montage "soft" : si le NAS ne répond plus, les écritures échouent au lieu de figer l'indexer.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: wazuh-archive
+spec:
+  capacity: { storage: 200Gi }   # indicatif, NFS ne l'applique pas
+  accessModes: [ReadWriteMany]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  mountOptions: [soft, timeo=100, retrans=3]
+  claimRef: { namespace: wazuh, name: wazuh-archive }
+  nfs: { server: 192.168.10.33, path: /mnt/Storage/wazuh-archive }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: wazuh-archive
+spec:
+  accessModes: [ReadWriteMany]
+  storageClassName: ""
+  volumeName: wazuh-archive
+  resources: { requests: { storage: 200Gi } }
+---
+# Copie chaque nuit les journaux d'alertes du manager déjà tournés (.gz), puis efface ce qui a plus de 90 jours.
+# Copie plutôt que montage du NAS dans le manager : une panne du NAS ne doit pas arrêter l'analyse.
+# Le volume du manager est RWO : le pod doit être sur le même nœud (talosmaster).
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: wazuh-archive
+spec:
+  schedule: "30 1 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 3600
+      template:
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          nodeSelector: { kubernetes.io/hostname: talosmaster }
+          securityContext: { runAsUser: 999, runAsGroup: 999 }
+          containers:
+            - name: archive
+              image: busybox:1.37
+              command: [sh, -c]
+              args:
+                - |
+                  set -eu
+                  cd /logs
+                  find alerts archives -type f -name '*.gz' | while read -r f; do
+                    [ -s "/archive/$f" ] && continue
+                    mkdir -p "/archive/$(dirname "$f")"
+                    cp "$f" "/archive/$f.part" && mv "/archive/$f.part" "/archive/$f" && echo "copié $f"
+                  done
+                  find /archive -type f -mtime +90 -print -delete
+              volumeMounts:
+                - { name: manager, mountPath: /logs, subPath: wazuh/var/ossec/logs, readOnly: true }
+                - { name: archive, mountPath: /archive, subPath: manager }
+          volumes:
+            - name: manager
+              persistentVolumeClaim: { claimName: wazuh-manager-master-wazuh-manager-master-0 }
+            - name: archive
+              persistentVolumeClaim: { claimName: wazuh-archive }
