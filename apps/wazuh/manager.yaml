@@ -61,6 +61,7 @@ spec:
             # règles maison et intégration Alertmanager, copiées au démarrage par l'image (config-mount)
             - { name: integrations, mountPath: /wazuh-config-mount/integrations/custom-alertmanager, subPath: custom-alertmanager, readOnly: true }
             - { name: integrations, mountPath: /wazuh-config-mount/integrations/custom-alertmanager.py, subPath: custom-alertmanager.py, readOnly: true }
+            - { name: integrations, mountPath: /etc/cont-init.d/3-fix-perms, subPath: fix-perms.sh, readOnly: true }
             - { name: config, mountPath: /wazuh-config-mount/etc/rules/kubernetes_audit.xml, subPath: kubernetes_audit.xml, readOnly: true }
             - { name: filebeat-certs, mountPath: /etc/ssl/root-ca.pem, subPath: root-ca.pem, readOnly: true }
             - { name: filebeat-certs, mountPath: /etc/ssl/filebeat.pem, subPath: filebeat.pem, readOnly: true }

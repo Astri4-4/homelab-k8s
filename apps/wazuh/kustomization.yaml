@@ -28,4 +28,4 @@ configMapGenerator:
   - name: wazuh-groups
     files: [conf/groups/servers.conf, conf/groups/windows.conf, conf/groups/macos.conf, conf/groups/linux.conf]
   - name: wazuh-integrations
-    files: [integrations/custom-alertmanager, integrations/custom-alertmanager.py]
+    files: [integrations/custom-alertmanager, integrations/custom-alertmanager.py, conf/fix-perms.sh]
