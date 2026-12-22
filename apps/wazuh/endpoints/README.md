@@ -3,7 +3,10 @@
 Manager : `wazuh.home.sachaguerin.fr` (LAN ou VPN WireGuard). Agent **4.14.12**, la version du manager : un agent plus récent est refusé.
 Groupes : `windows`, `macos`, `linux`. Mot de passe d'inscription (depuis une machine qui a accès au cluster) :
 
+    # Linux, macOS
     kubectl -n wazuh get secret wazuh-authd-pass -o jsonpath='{.data.authd\.pass}' | base64 -d
+    # Windows (PowerShell) : met le mot de passe dans $p, sans l'afficher
+    $p = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String((kubectl -n wazuh get secret wazuh-authd-pass -o jsonpath='{.data.authd\.pass}'))).Trim()
 
 Pour chaque poste : installer l'agent, puis les scripts Tower (sans eux, Isolate / Release / Kill / Unblock ne font rien), puis vérifier
 qu'il apparaît « Online » dans Tower › Security.
@@ -11,9 +14,9 @@ qu'il apparaît « Online » dans Tower › Security.
 ## Windows 11 (PowerShell administrateur)
 
     Invoke-WebRequest https://packages.wazuh.com/4.x/windows/wazuh-agent-4.14.12-1.msi -OutFile $env:TEMP\wazuh-agent.msi
-    $p = Read-Host "Mot de passe d'inscription"
+    if (-not $p) { $p = Read-Host "Mot de passe d'inscription" }
     Start-Process msiexec -Wait -ArgumentList "/i $env:TEMP\wazuh-agent.msi /q WAZUH_MANAGER=wazuh.home.sachaguerin.fr WAZUH_REGISTRATION_PASSWORD=$p WAZUH_AGENT_GROUP=windows"
-    powershell -ExecutionPolicy Bypass -File install.ps1
+    powershell -ExecutionPolicy Bypass -File C:\chemin\vers\homelab-k8s\apps\wazuh\endpoints\install.ps1
     Start-Service WazuhSvc
 
 Sysmon (détail des processus et connexions), config de https://github.com/olafhartong/sysmon-modular :
