@@ -194,6 +194,21 @@ anything pushed to master gets deployed. Comments in manifests are in French.
   is left in that share; the others (~136 GB) were deleted on the NAS on 2026-12-15 and remain only in older offsite snapshots.
 - mc-router debugging: `DEBUG=true` env shows StatefulSet ADD/UPDATE/DELETE and scale decisions; a missing StatefulSet mapping only logs at debug.
 
+## SIEM Wazuh (`apps/wazuh/`, since 2026-12-21)
+- Wazuh 4.14.12 (not 5.0: it dropped integratord, syslog input and custom active response). One manager, one indexer, dashboard, all on talosmaster.
+  Dashboard https://wazuh.home.sachaguerin.fr, user `admin`, password: `kubectl -n wazuh get secret indexer-cred -o jsonpath='{.data.password}' | base64 -d`.
+- Agents reach the manager through Traefik on 192.168.10.121: 1514/tcp events, 1515/tcp enrolment (password: secret `wazuh-authd-pass`), 5516/udp TrueNAS syslog.
+  Traefik replaces the source address, so the manager sees pod IPs. Endpoints: `apps/wazuh/endpoints/README.md`.
+- Talos nodes: DaemonSet `wazuh-agent`, group `servers`, container logs + Kubernetes audit, detection only. Talos service logs stay in the ELK.
+- CronJob `wazuh-setup` (hourly, `conf/setup.sh`): groups, ISM policy `wazuh-7d`, Tower's limited accounts, alert `WazuhIndexerSyncFailed`.
+- Retention: 7 days in the indexer. The 90-day NAS archive is NOT in place (share `/mnt/Storage/wazuh-archive` missing).
+- Alerts of level >= 10 → Alertmanager → Tower push. Brute force → source IP blocked 1 h on the attacked machine; never the LAN, the VPN (10.0.0.0/24) or the nodes.
+- Tower › Security (`/api/tower/security`, secret `tower-wazuh` sealed in namespaces wazuh AND logging, same values): agents, alerts, Isolate / Release / Kill / Unblock.
+  Isolation expires after 8 h; refused for groups `servers` and `opnsense`. Unblock on OPNsense needs the alias privilege on Tower's API user.
+- Gotcha: a manager started with a full disk loses its indexer password (`Authentication finally failed for admin` in the indexer, inventory and CVEs stop,
+  alerts continue). Free space, then delete the pod `wazuh-manager-master-0`.
+- The manager PVC is 50 Gi live, 20 Gi in git (a StatefulSet template cannot change).
+
 ## Offsite backup (restic-truenas)
 - CronJob `backup/restic-truenas` (`apps/backup-restic/`), every night at 03:00 UTC, pinned to talosmaster: restic over SFTP to a Hetzner
   storage box (secret `restic-hetzner`: RESTIC_REPOSITORY, RESTIC_PASSWORD, ssh key + config). It backs up the NFS shares Musique, nextcloud,

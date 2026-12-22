@@ -5,3 +5,4 @@ kubeconfig
 .idea/
 client-config.yml
 apps/backup-restic/secret.yaml
+__pycache__/

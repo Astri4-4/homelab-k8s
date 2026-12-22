@@ -29,6 +29,14 @@ spec:
                   valueFrom: { secretKeyRef: { name: indexer-cred, key: username } }
                 - name: IDX_PASS
                   valueFrom: { secretKeyRef: { name: indexer-cred, key: password } }
+                - name: TOWER_API_USER
+                  valueFrom: { secretKeyRef: { name: tower-wazuh, key: API_USER } }
+                - name: TOWER_API_PASS
+                  valueFrom: { secretKeyRef: { name: tower-wazuh, key: API_PASSWORD } }
+                - name: TOWER_IDX_USER
+                  valueFrom: { secretKeyRef: { name: tower-wazuh, key: INDEXER_USER } }
+                - name: TOWER_IDX_PASS
+                  valueFrom: { secretKeyRef: { name: tower-wazuh, key: INDEXER_PASSWORD } }
               volumeMounts:
                 - { name: setup, mountPath: /setup }
                 - { name: groups, mountPath: /groups }

@@ -1,0 +1,2 @@
+# exécutés sous Linux/macOS même si le dépôt est cloné sous Windows
+*.sh text eol=lf

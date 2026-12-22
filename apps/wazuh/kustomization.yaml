@@ -6,6 +6,7 @@ namespace: wazuh
 resources:
   - storageclass.yaml
   - secrets.sealed.yaml
+  - tower-wazuh.sealed.yaml
   - indexer.yaml
   - manager.yaml
   - dashboard.yaml
@@ -25,6 +26,6 @@ configMapGenerator:
   - name: wazuh-setup
     files: [conf/setup.sh]
   - name: wazuh-groups
-    files: [conf/groups/servers.conf]
+    files: [conf/groups/servers.conf, conf/groups/windows.conf, conf/groups/macos.conf, conf/groups/linux.conf]
   - name: wazuh-integrations
     files: [integrations/custom-alertmanager, integrations/custom-alertmanager.py]
