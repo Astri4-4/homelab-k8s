@@ -277,4 +277,33 @@ assert.strictEqual(A.mcView(sts(1, 0), {}, null, { data: { whitelist: "Steve,Ale
     console.log("serverpack tests OK");
   })().catch(e => { console.error(e); process.exit(1); });
 }
+// security: agents, alerts, manual active response
+{
+  const ag = [{ id: "003", name: "laptop", group: ["windows"], status: "active" }, { id: "001", name: "talosmaster", group: ["servers"], status: "active" },
+    { id: "004", name: "mac", group: ["macos"], status: "disconnected" }, { id: "002", name: "opnsense", group: ["opnsense"], status: "active" }];
+  const v = (action, agent, arg) => A.validateSecurityAction({ action, agent, arg }, ag);
+  assert.deepStrictEqual(v("isolate", "003"), { command: "tower-isolate", agentId: "003", args: [] });
+  assert.ok(v("isolate", "001").error, "servers cannot be isolated");
+  assert.ok(v("kill", "001", "4242").error, "servers are detection only");
+  assert.ok(v("isolate", "002").error, "opnsense cannot be isolated");
+  assert.ok(v("kill", "002", "4242").error, "no kill on opnsense");
+  assert.match(v("release", "004").error, /disconnected/);
+  assert.strictEqual(v("release", "004").status, 409);
+  assert.strictEqual(v("isolate", "999").status, 404);
+  assert.deepStrictEqual(v("kill", "003", "4242").args, ["4242"]);
+  assert.deepStrictEqual(v("kill", "003", "evil.exe").args, ["evil.exe"]);
+  for (const bad of ["1", "4", "a;b", "../x", "..", "-9", "", "x".repeat(65), "99999999999"]) assert.ok(v("kill", "003", bad).error, bad);
+  assert.deepStrictEqual(v("unblock", "002", "203.0.113.9").args, ["203.0.113.9"]);
+  assert.ok(v("unblock", "003", "203.0.113.999").error);
+  for (const bad of ["rm", "constructor", "toString", undefined, ["isolate"]]) assert.ok(v(bad, "003").error, String(bad));
+  assert.ok(A.validateSecurityAction(null, ag).error);
+  const now = Date.parse("2026-12-21T11:00:00Z"), hit = { "@timestamp": "2026-12-21T10:00:00Z", agent: { name: "laptop" }, rule: { level: 12, id: "5763", description: "brute" }, data: { srcip: "203.0.113.9" } };
+  const s = A.securityView(ag, [hit], now);
+  assert.deepStrictEqual(s.agents.find(a => a.name === "laptop").counts, { critical: 1, warning: 0 });
+  assert.deepStrictEqual(s.alerts[0], { time: "2026-12-21T10:00:00Z", agent: "laptop", level: 12, rule: "5763", description: "brute", srcip: "203.0.113.9" });
+  assert.strictEqual(s.agents.at(-1).name, "mac", "offline agents last");
+  assert.deepStrictEqual(s.agents.find(a => a.name === "talosmaster").actions, []);
+  assert.deepStrictEqual(A.securityView(ag, [hit], now, { laptop: { critical: 7, warning: 3 } }).agents.find(a => a.name === "laptop").counts, { critical: 7, warning: 3 }, "totals beat the 50 listed");
+  assert.match(A.actionMessage("astria", "security-kill", "laptop", { arg: "4242" }).body, /laptop: 4242, by astria/);
+}
 console.log("api.test OK");

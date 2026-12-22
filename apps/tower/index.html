@@ -245,6 +245,7 @@
     <a href="http://argocd.home.sachaguerin.fr" target="_blank" rel="noopener">ArgoCD</a>
     <a href="http://longhorn.home.sachaguerin.fr" target="_blank" rel="noopener">Longhorn</a>
     <a href="http://headlamp.home.sachaguerin.fr" target="_blank" rel="noopener">Headlamp</a>
+    <a href="https://wazuh.home.sachaguerin.fr" target="_blank" rel="noopener">Wazuh</a>
   </nav>
   <span class="meta" id="updated">loading…</span>
   <button class="user-btn" id="user-btn" aria-haspopup="dialog" title="Account"><span aria-hidden="true">●</span><span id="user-name">…</span></button>
@@ -285,6 +286,16 @@
         <div class="chart-head" style="margin-top:14px"><h3>Pod problems</h3></div>
         <div id="problems"></div>
       </div>
+    </div>
+  </section>
+
+  <section aria-labelledby="h-sec">
+    <h2 id="h-sec">Security <span class="meta" id="sec-count"></span></h2>
+    <div class="panel">
+      <div class="scroll" style="max-height:360px"><table id="sec-agents"></table></div>
+      <div class="chart-head" style="margin-top:14px"><h3>Alerts · last 24 h, level 7 and up</h3></div>
+      <div class="scroll" style="max-height:360px"><table id="sec-alerts"></table></div>
+      <div class="meta" style="margin-top:8px">Isolate cuts a machine off the network except Wazuh and DNS, and lifts itself after 8 h. An action is sent to the agent; its result is in the agent's active-responses log, visible in <a href="https://wazuh.home.sachaguerin.fr" target="_blank" rel="noopener">Wazuh</a>.</div>
     </div>
   </section>
 
@@ -1027,7 +1038,7 @@ async function refreshAll() {
   const guard = (name, p) => p.catch(e => { errors.push(`${name}: ${e.message}`); return null; });
   if (!state.nodes.length) await guard("nodes", loadNodes());
   const [nodesRes, , , alerts] = await Promise.all([
-    guard("hardware", renderNodes()), guard("trends", renderTrends()), guard("pods", loadPods()), guard("alerts", loadAlerts()), guard("workloads", loadWorkloads()), guard("storage", loadStorageView()), guard("minecraft", loadMinecraft()),
+    guard("hardware", renderNodes()), guard("trends", renderTrends()), guard("pods", loadPods()), guard("alerts", loadAlerts()), guard("workloads", loadWorkloads()), guard("storage", loadStorageView()), guard("minecraft", loadMinecraft()), guard("security", loadSecurity()),
     state.live ? guard("logs", loadLogs()) : null,
   ]);
   const bad = state.pods.filter(p => p.problem).length, running = state.pods.filter(p => p.phase === "Running").length;
@@ -1386,6 +1397,47 @@ $("#new-form").onsubmit = async ev => {
     toast(`Created ${$("#n-ns").value}/${$("#n-name").value}`); $("#dlg-new").close(); $("#new-form").reset(); setTimeout(loadWorkloads, 1500);
   } catch (e) { $("#n-err").textContent = e.message; } finally { go.disabled = false; }
 };
+
+/* ---------- security (Wazuh through the tower api sidecar) ---------- */
+function askText(title, detail, label, okLabel) {
+  return new Promise(resolve => {
+    const input = el("input", { type: "text", required: true, maxLength: 64, ariaLabel: label, placeholder: label });
+    const ok = el("button", { textContent: okLabel, className: "danger", value: "ok" }), no = el("button", { textContent: "Cancel", value: "cancel", formNoValidate: true });
+    const d = el("dialog", {}, el("h2", { textContent: title }), el("div", { className: "meta", textContent: detail }), el("form", { method: "dialog" }, input, el("div", { className: "btns" }, ok, no)));
+    d.onclose = () => { resolve(d.returnValue === "ok" ? input.value.trim() : null); d.remove(); };
+    document.body.append(d); d.showModal(); input.focus();
+  });
+}
+async function loadSecurity() {
+  try { state.sec = await api("security"); }
+  catch (e) { $("#sec-agents").replaceChildren(el("caption", { className: "err-banner", textContent: `Cannot read Wazuh: ${e.message}` })); throw e; }
+  renderSecurity();
+}
+function renderSecurity() {
+  const { configured, agents, alerts, alertsError } = state.sec;
+  $("#sec-count").textContent = configured ? `· ${agents.filter(a => a.status === "active").length}/${agents.length} agents online` : "";
+  const post = (x, label, body) => act(x, label, () => api("security/action", "POST", body));
+  const btn = (text, title, fn, cls) => { const x = el("button", { textContent: text, title, className: cls || "", ariaLabel: title }); x.onclick = () => fn(x); return x; };
+  table($("#sec-agents"), [["Agent"], ["System"], ["Group"], ["Status"], ["Last seen"], ["Critical", "num"], ["Warning", "num"], ["Actions", "num"]], agents.map(a => {
+    const on = a.status === "active", td = el("td", { className: "actions" });
+    if (on && a.actions.includes("isolate")) td.append(
+      btn("Isolate", `Isolate ${a.name}`, async x => { if (await ask(`Isolate ${a.name}?`, "Its network is cut except Wazuh and DNS. Release undoes it; otherwise it lifts itself after 8 h.", "Isolate", true)) post(x, `Isolate ${a.name}`, { action: "isolate", agent: a.id }); }, "danger"),
+      btn("Release", `Release ${a.name}`, async x => { if (await ask(`Release ${a.name}?`, "Gives the machine its network back.", "Release")) post(x, `Release ${a.name}`, { action: "release", agent: a.id }); }),
+      btn("Kill…", `Kill a process on ${a.name}`, async x => { const arg = await askText(`Kill a process on ${a.name}`, "Unsaved work in that process is lost. A name kills every process with that exact name.", "PID or process name", "Kill"); if (arg) post(x, `Kill ${arg} on ${a.name}`, { action: "kill", agent: a.id, arg }); }, "danger"));
+    else td.append(el("span", { className: "meta", textContent: !on ? "offline" : a.actions.length ? "unblock only, from an alert" : "detection only" }));
+    const tr = el("tr", {}, el("td", { textContent: a.name }), el("td", { textContent: a.os || "–" }), el("td", { textContent: a.group.join(", ") || "–" }), statusTd(on ? "good" : "warning", on ? "Online" : a.status.replace("_", " ")),
+      el("td", { textContent: a.lastSeen ? fmtAge(a.lastSeen) : "–" }), el("td", { className: "num", textContent: a.counts.critical }), el("td", { className: "num", textContent: a.counts.warning }), td);
+    if (!on) tr.style.opacity = ".6";
+    return tr;
+  }), configured ? "No agent enrolled" : "Wazuh is not configured (secret tower-wazuh)");
+  table($("#sec-alerts"), [["Time"], ["Agent"], ["Level"], ["Rule"], ["Source IP"], ["Actions", "num"]], alerts.map(h => {
+    const td = el("td", { className: "actions" });
+    // the machine that raised the alert is the one that blocked the address, and OPNsense may have too
+    if (h.srcip) for (const a of agents.filter(a => a.status === "active" && a.actions.includes("unblock") && (a.name === h.agent || a.group.includes("opnsense"))))
+      td.append(btn(`Unblock on ${a.name}`, `Unblock ${h.srcip} on ${a.name}`, async x => { if (await ask(`Unblock ${h.srcip} on ${a.name}?`, "Removes the automatic block (it also ends by itself after 1 h).", "Unblock")) post(x, `Unblock ${h.srcip}`, { action: "unblock", agent: a.id, arg: h.srcip }); }));
+    return [el("td", { textContent: h.time ? new Date(h.time).toLocaleString() : "–" }), h.agent, statusTd(h.level >= 12 ? "critical" : "warning", String(h.level)), el("td", { className: "trunc", textContent: `${h.rule} · ${h.description}`, title: h.description }), h.srcip, td];
+  }), alertsError ? `Cannot read the alerts: ${alertsError}` : "No alert in the last 24 h");
+}
 
 /* ---------- Minecraft servers (tower api sidecar + mc-router) ---------- */
 state.mc = [];

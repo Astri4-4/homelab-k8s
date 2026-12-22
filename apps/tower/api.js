@@ -212,19 +212,20 @@ function vpnView(rows = [], now = Date.now()) {
   };
 }
 let vpnCache = null;
-function opnGet(path) {
+const opnGet = path => opnCall("GET", path), opnPost = (path, body) => opnCall("POST", path, body);
+function opnCall(method, path, body) {
   return new Promise((resolve, reject) => {
     const u = new URL(path, OPN.url);
     // shortcut: OPNsense GUI cert is self-signed on the LAN, so it is not verified; pin it (ca option) if the API ever leaves the LAN
-    const r = https.request(u, { method: "GET", rejectUnauthorized: false, timeout: 8000,
-      headers: { Authorization: "Basic " + Buffer.from(`${OPN.key}:${OPN.secret}`).toString("base64"), Accept: "application/json" } }, res => {
+    const r = https.request(u, { method, rejectUnauthorized: false, timeout: 8000,
+      headers: { Authorization: "Basic " + Buffer.from(`${OPN.key}:${OPN.secret}`).toString("base64"), Accept: "application/json", ...(body ? { "Content-Type": "application/json" } : {}) } }, res => {
       let data = ""; res.setEncoding("utf8"); res.on("data", c => { data += c; if (data.length > 4e6) r.destroy(new Error("OPNsense reply too large")); });
       res.on("end", () => {
-        if (res.statusCode >= 300) return reject(Object.assign(new Error(`OPNsense answered ${res.statusCode}${res.statusCode === 401 || res.statusCode === 403 ? " (API key or its WireGuard privilege)" : ""}`), { status: 502 }));
+        if (res.statusCode >= 300) return reject(Object.assign(new Error(`OPNsense answered ${res.statusCode}${res.statusCode === 401 || res.statusCode === 403 ? " (API key or its privileges)" : ""}`), { status: 502 }));
         try { resolve(JSON.parse(data)); } catch { reject(Object.assign(new Error("OPNsense sent invalid JSON"), { status: 502 })); }
       });
     });
-    r.on("timeout", () => r.destroy(new Error("OPNsense did not answer in 8 s"))); r.on("error", e => reject(Object.assign(e, { status: 502 }))); r.end();
+    r.on("timeout", () => r.destroy(new Error("OPNsense did not answer in 8 s"))); r.on("error", e => reject(Object.assign(e, { status: 502 }))); r.end(body ? JSON.stringify(body) : undefined);
   });
 }
 async function vpnStatus() {
@@ -233,6 +234,94 @@ async function vpnStatus() {
   const j = await opnGet("/api/wireguard/service/show?rowCount=-1&current=1");
   const v = { configured: true, at: Date.now(), ...vpnView(j.rows || [], Date.now()) };
   vpnCache = { at: Date.now(), v }; return v;
+}
+
+/* ---------- Security: Wazuh agents, alerts and manual active response ---------- */
+const WZ = { api: process.env.WAZUH_API_URL || "https://wazuh-manager.wazuh.svc:55000", user: process.env.WAZUH_API_USER || "", password: process.env.WAZUH_API_PASSWORD || "",
+  indexer: process.env.WAZUH_INDEXER_URL || "https://indexer.wazuh.svc:9200", idxUser: process.env.WAZUH_INDEXER_USER || "", idxPassword: process.env.WAZUH_INDEXER_PASSWORD || "" };
+const OPN_DROP_ALIAS = process.env.OPNSENSE_DROP_ALIAS || "__wazuh_agent_drop";
+const SEC_ACTIONS = { isolate: "tower-isolate", release: "tower-release", kill: "tower-kill", unblock: "tower-unblock" };
+const SEC_LEVEL = 7, SEC_CRITICAL = 12;
+const agentGroups = a => [].concat(a.group || []);
+// which actions Tower offers for an agent: nodes are detection only, OPNsense can only unblock
+const agentActions = a => agentGroups(a).includes("servers") ? [] : agentGroups(a).includes("opnsense") ? ["unblock"] : Object.keys(SEC_ACTIONS);
+function securityView(agents = [], alerts = [], now = Date.now(), counts = null) {
+  const al = alerts.map(h => ({ time: h["@timestamp"] || h.timestamp || null, agent: h.agent?.name || null, level: +h.rule?.level || 0, rule: String(h.rule?.id || ""),
+    description: h.rule?.description || "", srcip: h.data?.srcip || null })).sort((a, b) => String(b.time).localeCompare(String(a.time)));
+  const count = name => counts ? counts[name] || { critical: 0, warning: 0 } : { critical: al.filter(x => x.agent === name && x.level >= SEC_CRITICAL).length, warning: al.filter(x => x.agent === name && x.level < SEC_CRITICAL).length };
+  return {
+    agents: agents.map(a => { const t = Date.parse(a.lastKeepAlive || "");
+      return { id: a.id, name: a.name, os: a.os?.name || null, group: agentGroups(a), status: a.status, lastSeen: Number.isFinite(t) ? Math.min(t, now) : null, counts: count(a.name), actions: agentActions(a) }; })
+      .sort((a, b) => (b.status === "active") - (a.status === "active") || String(a.name).localeCompare(String(b.name))),
+    alerts: al };
+}
+function validateSecurityAction(body, agents) {
+  const { action, agent } = body || {}, arg = String(body?.arg ?? "").trim();
+  if (typeof action !== "string" || !Object.hasOwn(SEC_ACTIONS, action)) return { error: "Unknown action" };
+  const a = agents.find(x => x.id === agent); if (!a) return { error: "Unknown agent", status: 404 };
+  if (!agentActions(a).includes(action)) return { error: `${a.name} does not accept "${action}"` };
+  if (a.status !== "active") return { error: `${a.name} is ${a.status}: the action would not reach it`, status: 409 };
+  let args = [];
+  if (action === "kill") {
+    if (/^\d+$/.test(arg) ? +arg <= 4 || arg.length > 10 : !/^[\w.-]{1,64}$/.test(arg) || arg.startsWith("-") || arg.includes("..")) return { error: "Give a PID above 4 or an exact process name" };
+    args = [arg];
+  }
+  if (action === "unblock") { if (!net.isIP(arg)) return { error: "Invalid IP address" }; args = [arg]; }
+  return { command: SEC_ACTIONS[action], agentId: a.id, args };
+}
+function wzRequest(base, method, path, authorization, body) {
+  return new Promise((resolve, reject) => {
+    // shortcut: internal Wazuh certs are self-signed and the traffic stays in the cluster, so they are not verified
+    const r = https.request(new URL(path, base), { method, rejectUnauthorized: false, timeout: 8000,
+      headers: { Authorization: authorization, Accept: "application/json", ...(body ? { "Content-Type": "application/json" } : {}) } }, res => {
+      let data = ""; res.setEncoding("utf8"); res.on("data", c => { data += c; if (data.length > 8e6) r.destroy(new Error("Wazuh reply too large")); });
+      res.on("end", () => { let json = null; try { json = JSON.parse(data); } catch {} resolve({ status: res.statusCode, json, text: data }); });
+    });
+    r.on("timeout", () => r.destroy(new Error("Wazuh did not answer in 8 s"))); r.on("error", e => reject(Object.assign(e, { status: 502 }))); r.end(body ? JSON.stringify(body) : undefined);
+  });
+}
+const basic = (u, p) => "Basic " + Buffer.from(`${u}:${p}`).toString("base64");
+let wzToken = null;
+async function wazuhApi(method, path, body) {
+  for (let retry = 0; ; retry++) {
+    if (!wzToken || wzToken.until < Date.now()) {
+      const t = await wzRequest(WZ.api, "POST", "/security/user/authenticate?raw=true", basic(WZ.user, WZ.password));
+      if (t.status !== 200) throw Object.assign(new Error(`Wazuh sign-in answered ${t.status}`), { status: 502 });
+      wzToken = { v: t.text.trim(), until: Date.now() + 10 * 6e4 };
+    }
+    const r = await wzRequest(WZ.api, method, path, `Bearer ${wzToken.v}`, body);
+    if (r.status === 401 && !retry) { wzToken = null; continue; }   // token revoked (manager restarted, password changed)
+    if (r.status >= 300 || !r.json) throw Object.assign(new Error(`Wazuh answered ${r.status}: ${r.json?.detail || r.json?.title || ""}`), { status: 502 });
+    return r.json.data;
+  }
+}
+const wazuhAgents = async () => (await wazuhApi("GET", "/agents?select=id,name,os.name,os.platform,group,status,lastKeepAlive&q=id!=000&limit=500")).affected_items;
+async function securityStatus() {
+  if (!WZ.user || !WZ.password) return { configured: false, agents: [], alerts: [] };
+  const search = { size: 50, sort: [{ timestamp: "desc" }], _source: ["@timestamp", "timestamp", "agent.name", "rule.id", "rule.level", "rule.description", "data.srcip"],
+    query: { bool: { filter: [{ range: { timestamp: { gte: "now-24h" } } }, { range: { "rule.level": { gte: SEC_LEVEL } } }] } },
+    aggs: { agents: { terms: { field: "agent.name", size: 200 }, aggs: { critical: { filter: { range: { "rule.level": { gte: SEC_CRITICAL } } } } } } } };
+  // the agent list stays useful when the indexer is down
+  const [agents, found] = await Promise.all([wazuhAgents(), wzRequest(WZ.indexer, "POST", "/wazuh-alerts-*/_search?ignore_unavailable=true", basic(WZ.idxUser, WZ.idxPassword), search).catch(e => ({ status: 502, error: e.message }))]);
+  const ok = found.status === 200 && found.json;
+  const counts = ok ? Object.fromEntries((found.json.aggregations?.agents.buckets || []).map(b => [b.key, { critical: b.critical.doc_count, warning: b.doc_count - b.critical.doc_count }])) : null;
+  return { configured: true, ...securityView(agents, ok ? found.json.hits.hits.map(h => h._source) : [], Date.now(), counts), ...(ok ? {} : { alertsError: found.error || `indexer answered ${found.status}` }) };
+}
+async function securityAction(who, body) {
+  if (!WZ.user || !WZ.password) throw Object.assign(new Error("Wazuh is not configured"), { status: 409 });
+  const agents = await wazuhAgents(), v = validateSecurityAction(body, agents);
+  if (v.error) throw Object.assign(new Error(v.error), { status: v.status || 400 });
+  const a = agents.find(x => x.id === v.agentId);
+  if (agentGroups(a).includes("opnsense")) {
+    const j = await opnPost(`/api/firewall/alias_util/delete/${OPN_DROP_ALIAS}`, { address: v.args[0] });
+    if (j.status !== "done") throw Object.assign(new Error(`OPNsense refused: ${j.status_msg || j.status || "unknown reply"}`), { status: 502 });
+  } else {
+    // "!" = script name, not a command declared in ossec.conf
+    const file = v.command + (a.os?.platform === "windows" ? ".cmd" : ".sh");
+    const d = await wazuhApi("PUT", `/active-response?agents_list=${v.agentId}`, { command: `!${file}`, arguments: v.args, alert: { data: {} } });
+    if (!d.total_affected_items) throw Object.assign(new Error(d.failed_items?.[0]?.error?.message || "Wazuh did not send the action"), { status: 502 });
+  }
+  audit(who, `security-${body.action}`, a.name, v.args.length ? { arg: v.args[0] } : {});
 }
 
 /* ---------- Web Push: RFC 8291 (aes128gcm) + RFC 8292 (VAPID), no dependency ---------- */
@@ -326,9 +415,10 @@ function alertMessage(p) {
   return { category, title: `${resolved ? "✅ Resolved:" : sev === "critical" ? "🔴" : category === "temperature" ? "🌡️" : "🟠"} ${name}`,
     body: lines.join("\n").slice(0, 900), tag: `alert-${crypto.createHash("sha256").update(p.groupKey || name).digest("hex").slice(0, 12)}`, url: "/" };
 }
-const ACTION_TITLES = { move: "🔀 Moved", stop: "⏹ Stopped", start: "▶️ Started", scale: "↕️ Scaled", restart: "🔄 Restarted", delete: "🗑 Deleted", create: "✨ Created", "delete-pod": "🔄 Pod restarted", restored: "⏪ Restored", "restore-failed": "⚠️ Restore failed" };
+const ACTION_TITLES = { move: "🔀 Moved", stop: "⏹ Stopped", start: "▶️ Started", scale: "↕️ Scaled", restart: "🔄 Restarted", delete: "🗑 Deleted", create: "✨ Created", "delete-pod": "🔄 Pod restarted", restored: "⏪ Restored", "restore-failed": "⚠️ Restore failed",
+  "security-isolate": "🛡️ Isolation sent to", "security-release": "🔓 Release sent to", "security-kill": "🔪 Kill sent to", "security-unblock": "🔓 Unblock sent to" };
 function actionMessage(user, action, target, extra = {}) {
-  const detail = action === "move" ? ` from ${extra.from} to ${extra.to}` : action === "scale" || action === "start" ? ` to ${extra.to}` : "";
+  const detail = action === "move" ? ` from ${extra.from} to ${extra.to}` : action === "scale" || action === "start" ? ` to ${extra.to}` : extra.arg && action.startsWith("security-") ? `: ${extra.arg}` : "";
   return { category: "actions", title: `${ACTION_TITLES[action]} ${target.split(" ").pop()}`, body: `${target}${detail}, by ${user}`, tag: `action-${target}`, url: "/" };
 }
 
@@ -1019,6 +1109,10 @@ async function route(req, res) {
   const parts = p.slice("/api/tower/".length).split("/").filter(Boolean);
   const admin = () => { if (who.role !== "admin") throw Object.assign(new Error("Admin only"), { status: 403 }); };
 
+  if (parts[0] === "security") {
+    if (m === "GET" && parts.length === 1) return send(res, 200, await securityStatus());
+    if (m === "POST" && parts[1] === "action" && parts.length === 2) { await securityAction(who, await readBody(req)); return send(res, 200, {}); }
+  }
   if (parts[0] === "me" && m === "GET") return send(res, 200, { user: who.user, role: who.role });
   if (parts[0] === "password" && m === "POST") {
     if (who.user === "admin") return send(res, 400, { error: "The admin password lives in the tower-auth secret" });
@@ -1396,4 +1490,4 @@ if (require.main === module) {
     if (!res.headersSent) send(res, e.status || 500, { error: e.message });
   })).listen(8081, "127.0.0.1", () => console.log(JSON.stringify({ "log.level": "info", message: "tower api listening on 127.0.0.1:8081" })));
 }
-module.exports = { parsePack, resticJob, restoreScript, inspectWorld, worldImportInit, detectServerPack, inspectServerPack, parseServerPackSpec, javaFor, parsePlayers, buildMinecraft, mcContainer, rconPacket, rconParse, parseList, mcView, vpnView, apnsJwt, apnsPayload, apnsDead, storageView, backingOf, encryptPush, vapidAuth, newVapid, validSubscription, alertMessage, actionMessage, moveBlockers, describePod, isRWO, hashPassword, checkPassword, signSession, verifySession, parseCookies, validateSignup, buildWorkload, summarize, safeEqual };
+module.exports = { securityView, validateSecurityAction, parsePack, resticJob, restoreScript, inspectWorld, worldImportInit, detectServerPack, inspectServerPack, parseServerPackSpec, javaFor, parsePlayers, buildMinecraft, mcContainer, rconPacket, rconParse, parseList, mcView, vpnView, apnsJwt, apnsPayload, apnsDead, storageView, backingOf, encryptPush, vapidAuth, newVapid, validSubscription, alertMessage, actionMessage, moveBlockers, describePod, isRWO, hashPassword, checkPassword, signSession, verifySession, parseCookies, validateSignup, buildWorkload, summarize, safeEqual };

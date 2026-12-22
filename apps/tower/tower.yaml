@@ -70,6 +70,11 @@ spec:
             # clé API OPNsense (secret tower-opnsense, créé à la main ; privilège WireGuard en lecture) : état des pairs VPN
             - { name: OPNSENSE_KEY, valueFrom: { secretKeyRef: { name: tower-opnsense, key: OPNSENSE_KEY, optional: true } } }
             - { name: OPNSENSE_SECRET, valueFrom: { secretKeyRef: { name: tower-opnsense, key: OPNSENSE_SECRET, optional: true } } }
+            # Wazuh (section Security) : comptes limités créés par le CronJob wazuh-setup (apps/wazuh/conf/setup.sh)
+            - { name: WAZUH_API_USER, valueFrom: { secretKeyRef: { name: tower-wazuh, key: API_USER, optional: true } } }
+            - { name: WAZUH_API_PASSWORD, valueFrom: { secretKeyRef: { name: tower-wazuh, key: API_PASSWORD, optional: true } } }
+            - { name: WAZUH_INDEXER_USER, valueFrom: { secretKeyRef: { name: tower-wazuh, key: INDEXER_USER, optional: true } } }
+            - { name: WAZUH_INDEXER_PASSWORD, valueFrom: { secretKeyRef: { name: tower-wazuh, key: INDEXER_PASSWORD, optional: true } } }
             # jeton Bearer attendu du webhook Alertmanager (notifications push)
             - name: ALERT_HOOK_TOKEN
               valueFrom:
