@@ -5,6 +5,7 @@ network.host: ${NETWORK_HOST}
 discovery.type: single-node
 path.data: /var/lib/wazuh-indexer
 path.logs: /var/log/wazuh-indexer
+path.repo: ["/mnt/archive/snapshots"]
 plugins.security.ssl.http.pemcert_filepath: /usr/share/wazuh-indexer/config/certs/node.pem
 plugins.security.ssl.http.pemkey_filepath: /usr/share/wazuh-indexer/config/certs/node-key.pem
 plugins.security.ssl.http.pemtrustedcas_filepath: /usr/share/wazuh-indexer/config/certs/root-ca.pem

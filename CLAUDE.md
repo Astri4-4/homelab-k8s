@@ -201,7 +201,8 @@ anything pushed to master gets deployed. Comments in manifests are in French.
   Traefik replaces the source address, so the manager sees pod IPs. Endpoints: `apps/wazuh/endpoints/README.md`.
 - Talos nodes: DaemonSet `wazuh-agent`, group `servers`, container logs + Kubernetes audit, detection only. Talos service logs stay in the ELK.
 - CronJob `wazuh-setup` (hourly, `conf/setup.sh`): groups, ISM policy `wazuh-7d`, Tower's limited accounts, alert `WazuhIndexerSyncFailed`.
-- Retention: 7 days in the indexer. The 90-day NAS archive is NOT in place (share `/mnt/Storage/wazuh-archive` missing).
+- Retention: 7 days in the indexer; 90 days on the NAS share `/mnt/Storage/wazuh-archive` (`snapshots/`: OpenSearch repository `nas`, SM policy `nightly`;
+  `manager/`: alert logs copied by CronJob `wazuh-archive`), copied offsite by restic. Alert `WazuhSnapshotFailed` after 26 h without a snapshot.
 - Alerts of level >= 10 → Alertmanager → Tower push. Brute force → source IP blocked 1 h on the attacked machine; never the LAN, the VPN (10.0.0.0/24) or the nodes.
 - Tower › Security (`/api/tower/security`, secret `tower-wazuh` sealed in namespaces wazuh AND logging, same values): agents, alerts, Isolate / Release / Kill / Unblock.
   Isolation expires after 8 h; refused for groups `servers` and `opnsense`. Unblock on OPNsense needs the alias privilege on Tower's API user.

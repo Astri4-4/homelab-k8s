@@ -13,6 +13,7 @@ resources:
   - ingressroutes.yaml
   - agent-daemonset.yaml
   - setup-cronjob.yaml
+  - archive.yaml
 # le hash dans le nom redémarre les pods à chaque changement de config
 configMapGenerator:
   - name: indexer-conf
